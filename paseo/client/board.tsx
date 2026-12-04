@@ -102,6 +102,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     }, "");
   }
   const [newCard, setNewCard] = useState(false),
+    [newProject, setNewProject] = useState(""),
     [newTitle, setNewTitle] = useState("");
   const [expandedRun, setExpandedRun] = useState("");
   const [expandedCompleted, setExpandedCompleted] = useState<Set<string>>(
@@ -140,14 +141,10 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         const ps = project
           .array()
           .parse(await call({ op: "project.list", args: { status: archived ? "archived" : "active" } }));
-        const p = ps.find((v) => v.id === pid) ?? ps[0];
-        const items = p
-          ? card
-              .array()
-              .parse(
-                await call({ op: "task.list", args: { project_id: p.id } }),
-              )
-          : [];
+        const p = ps.find((v) => v.id === pid);
+        const items = (await Promise.all((p ? [p] : ps).map(async (project) =>
+          card.array().parse(await call({ op: "task.list", args: { project_id: project.id } })),
+        ))).flat();
         const d = items.some((item) => item.id === tid)
           ? detail.parse(await call({ op: "task.show", args: { id: tid } }))
           : null;
@@ -227,14 +224,15 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     fn: () => void,
     key = label,
     expanded?: boolean,
+    disabled = busy,
   ) {
     return (
       <Pressable
         key={key}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ disabled: busy, expanded }}
-        disabled={busy}
+        accessibilityState={{ disabled, expanded }}
+        disabled={disabled}
         onPress={fn}
         style={{
           alignSelf: "flex-start",
@@ -291,6 +289,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     borderRadius: 8,
     gap: 8,
   };
+  const gridRow = { flexDirection: "row", gap: 6 } as const;
+  const projectCell = { ...box, width: 140 };
+  const stageCell = { ...box, width: 200 };
   function completedToggle(scope: string, label: string, count: number) {
     const expanded = expandedCompleted.has(scope);
     return button(
@@ -365,9 +366,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   }
   const createCard = () =>
     act(async () => {
-      const args: Record<string, string> = { project_id: pid, title: newTitle };
+      if (!projects.some((p) => p.id === newProject)) throw new Error("소속 프로젝트를 선택하세요.");
+      const args: Record<string, string> = { project_id: newProject, title: newTitle.trim() };
       if (tid) args.parent_id = tid;
       const d = card.parse(await call({ op: "task.create", args }));
+      if (pid && pid !== d.project_id) setPid(d.project_id);
       choose(d.id);
       setNewTitle("");
     });
@@ -402,7 +405,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const childButton = (ch: Card) =>
     button(ch.title + " · " + stages[ch.status], () => choose(ch.id), ch.id);
   const peers = t
-    ? cards.filter((v) => v.id !== t.id && v.parent_id === t.parent_id)
+    ? cards.filter((v) => v.project_id === t.project_id && v.id !== t.id && v.parent_id === t.parent_id)
     : [];
   const completedCandidate = (v: Card) =>
     v.status === "done" && !t?.after.includes(v.id);
@@ -421,8 +424,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       style={{ flex: 1, backgroundColor: c.surface0 }}
       contentContainerStyle={{ gap: 12, padding: layout.compact ? 12 : 22 }}
     >
-      {line(chosenProject?.title ?? "프로젝트", true)}
+      {line(chosenProject?.title ?? "전체 프로젝트", true)}
       <View style={row}>
+        {button("전체 프로젝트", () => { setPid(""); choose(""); })}
         {projects.map((p) =>
           button(
             p.title,
@@ -501,54 +505,53 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           {t?.parent_id && button("상위 카드 열기", () => choose(t.parent_id!))}
         </View>
       )}
-      {pid &&
+      {projects.length > 0 &&
         (!tid || (t && !t.parent_id && t.status !== "done" && !active)) &&
         button(tid ? "하위 카드로 분할" : "카드 만들기", () => {
+          setNewProject(t?.project_id ?? pid);
           setNewCard((v) => !v);
           setNewTitle("");
         })}
       {newCard && (
         <View style={box}>
+          {line("소속 프로젝트 · " + (projects.find((p) => p.id === newProject)?.title ?? "선택하세요"))}
+          {!tid && <View style={row}>
+            {projects.map((p) => button((newProject === p.id ? "✓ " : "") + p.title, () => setNewProject(p.id), p.id))}
+          </View>}
           {field("새 카드 제목", newTitle, setNewTitle)}
-          {button("카드 추가", createCard)}
+          {button("카드 추가", createCard, "create", undefined, busy || !newTitle.trim() || !projects.some((p) => p.id === newProject))}
         </View>
       )}
       {!tid && (
         <ScrollView horizontal>
-          <View
-            style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}
-          >
-            {Object.entries(stages).map(([key, label]) => {
-              const group = cards.filter(
-                (x) => !x.parent_id && x.status === key,
-              );
-              return (
-                <View key={key} style={{ ...box, width: 180 }}>
-                  {line(label, true)}
-                  {key === "done" &&
-                    group.length > 0 &&
-                    completedToggle(pid, "완료 카드", group.length)}
-                  {(key !== "done" || expandedCompleted.has(pid)) &&
-                    group.map((x) => {
-                      const children = cards.filter(
-                        (v) => v.parent_id === x.id,
-                      );
-                      const progress = children.length
-                        ? " · 하위 " +
-                          children.filter((v) => v.status === "done").length +
-                          "/" +
-                          children.length +
-                          " 완료"
-                        : "";
-                      return button(
-                        x.title + progress,
-                        () => choose(x.id),
-                        x.id,
-                      );
+          <View style={{ gap: 6 }}>
+            <View style={gridRow}>
+              <View style={projectCell}>{line("프로젝트", true)}</View>
+              {Object.entries(stages).map(([key, label]) =>
+                <View key={key} style={stageCell}>{line(label, true)}</View>)}
+            </View>
+            {projects.filter((p) => !pid || p.id === pid).map((p) => (
+              <View key={p.id} style={gridRow}>
+                <View style={projectCell}>{line(p.title, true)}</View>
+                {Object.keys(stages).map((key) => {
+                  const group = cards.filter((x) => x.project_id === p.id && !x.parent_id && x.status === key);
+                  return <View key={key} style={stageCell}>
+                    {key === "done" && group.length > 0 && completedToggle(p.id, "완료 카드", group.length)}
+                    {(key !== "done" || expandedCompleted.has(p.id)) && group.map((task) => {
+                      const children = cards.filter((child) => child.parent_id === task.id);
+                      return <Pressable key={task.id} accessibilityRole="button" disabled={busy}
+                        onPress={() => choose(task.id)} style={box}>
+                        <Text style={{ color: c.foreground, fontWeight: "700" }}>{task.title}</Text>
+                        {children.length > 0 && line("하위 " + children.filter((ch) => ch.status === "done").length + "/" + children.length + " 완료")}
+                        {children.map((ch) => <Text key={ch.id} numberOfLines={1} style={{ color: c.foreground }}>
+                          {stages[ch.status] + " · " + ch.title}
+                        </Text>)}
+                      </Pressable>;
                     })}
-                </View>
-              );
-            })}
+                  </View>;
+                })}
+              </View>
+            ))}
           </View>
         </ScrollView>
       )}
