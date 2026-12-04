@@ -47,6 +47,7 @@ async function exchange(paseo, q) {
   let agent = paseo.agents.ref(q.agent_id);
   if (q.op === "create") {
     const env = { WORKBOARD_DB: q.db, WORKBOARD_RUN_ID: q.run_id };
+    const provider = await resolveProvider(paseo, q.provider, q.cwd);
     // Retry the whole persisted create-and-initial-prompt operation, including its daemon receipt.
     agent = await paseo.agents.create({
       agentId: q.agent_id,
@@ -55,7 +56,8 @@ async function exchange(paseo, q) {
       cwd: q.cwd,
       title: q.title,
       config: {
-        provider: await resolveProvider(paseo, q.provider, q.cwd),
+        provider,
+        ...(provider.startsWith("codex/") ? { modeId: "auto-review" } : {}),
         ...((q.use_mcp ?? true)
           ? {
               mcpServers: {
