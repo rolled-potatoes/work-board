@@ -49,7 +49,7 @@ OPERATIONS = {
     "project.delete": (("id",), (), deletion.project_delete),
     "project.edit": (("id",), ("title", "cwd", "work_paths"), cards.project_edit),
     "task.list": (("project_id",), (), tasks),
-    "task.show": (("id",), (), lambda s, id: s.detail(id)),
+    "task.show": (("id",), (), workflow.task_detail),
     "task.create": (("project_id", "title"), ("parent_id", *cards.FIELDS[1:]), cards.task_create),
     "task.delete": (("id",), ("expected_revision",), deletion.task_delete),
     "task.edit": (("id",), (*cards.FIELDS, "expected_revision"), cards.task_edit),

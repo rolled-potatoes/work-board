@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
 import {
   copyText,
   ExternalLink,
@@ -62,16 +62,40 @@ const split = (str: string) =>
     .map((v) => v.trim())
     .filter(Boolean);
 
+type Visit = { id: string; x: number; y: number; expandedRun: string; sections?: Record<string, boolean> };
+const visit = (id: string): Visit => ({ id, x: 0, y: 0, expandedRun: "" });
+
+function ReadingScroll({ page, horizontal, ...props }: ScrollViewProps & { page: Visit }) {
+  const scroll = useRef<NativeScrollView>(null);
+  const axis = horizontal ? "x" : "y";
+  const initial = useRef(page[axis]);
+  return (
+    <ScrollView {...props} ref={scroll} horizontal={horizontal} scrollEventThrottle={16}
+      onContentSizeChange={() => {
+        if (initial.current && scroll.current) {
+          scroll.current.scrollTo({ [axis]: initial.current, animated: false });
+          initial.current = 0;
+        }
+      }}
+      onScroll={({ nativeEvent }) => { page[axis] = nativeEvent.contentOffset[axis]; }}
+    />
+  );
+}
+
+function activeRun(task: Detail) {
+  return task.runs.find((r) => r.mode !== "plan" && ["queued", "working", "review"].includes(r.state));
+}
+
 export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const call = useRpc(rpc),
     c = theme.colors;
   const [archived, setArchived] = useState(false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(""),
-    [cards, setCards] = useState<Card[]>([]),
-    [tid, setTid] = useState("");
+    [cards, setCards] = useState<Card[]>([]);
   const [t, setTask] = useState<Detail | null>(null),
     [draft, setDraft] = useState(blank);
+  const [parentDetail, setParentDetail] = useState<Detail | null>(null);
   const [revision, setRevision] = useState(0),
     [deps, setDeps] = useState<string[]>([]);
   const [projectForm, setProjectForm] = useState<"create" | "edit" | null>(
@@ -119,6 +143,10 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     lock = useRef(false),
     waiting = useRef(""),
     generation = useRef(0);
+  const [page, setPage] = useState(() => visit(""));
+  const [sections, setSections] = useState<Record<string, boolean>>({});
+  const tid = page.id;
+  const trail = useRef<Visit[]>([]);
   const selected = useRef(""),
     editVersion = useRef(false);
   const openChat = useCallback(
@@ -145,13 +173,17 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         const items = (await Promise.all((p ? [p] : ps).map(async (project) =>
           card.array().parse(await call({ op: "task.list", args: { project_id: project.id } })),
         ))).flat();
-        const d = items.some((item) => item.id === tid)
-          ? detail.parse(await call({ op: "task.show", args: { id: tid } }))
-          : null;
+        const item = items.find((v) => v.id === tid);
+        const readDetail = async (id: string) => detail.parse(await call({ op: "task.show", args: { id } }));
+        const [d, parent] = await Promise.all([
+          item ? readDetail(item.id) : null,
+          item?.parent_id && !layout.compact ? readDetail(item.parent_id) : null,
+        ]);
         if (!alive || g !== generation.current) return;
         setProjects(ps);
         setCards(items);
         setTask(d);
+        setParentDetail(parent ?? d);
         setError("");
         if ((p?.id ?? "") !== pid) {
           setPid(p?.id ?? "");
@@ -190,7 +222,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat, archived]);
+  }, [call, pid, tid, nonce, openChat, archived, layout.compact]);
 
   async function act(fn: () => Promise<void>, success = "저장했습니다.") {
     if (lock.current) return;
@@ -207,16 +239,32 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       setBusy(false);
     }
   }
+  function openCard(id: string) {
+    if (id === tid) return;
+    if (!tid || layout.compact) trail.current.push({ ...page, expandedRun, sections: { ...sections, actions: false } });
+    selectPage(visit(id));
+  }
+  function back() {
+    selectPage(trail.current.pop() ?? visit(""));
+  }
   function choose(id: string) {
+    trail.current = [];
+    selectPage(visit(id));
+  }
+  function selectPage(next: Visit) {
+    const id = next.id;
+    setSections(next.sections ?? {});
+    setPage(next);
+    generation.current++;
+    if (id === tid) reload((n) => n + 1);
     selectionVersion.current++;
     waiting.current = "";
     selected.current = "";
-    setTid(id);
     setTask(null);
     setNewCard(false);
     setProjectForm(null);
     setConfirmDelete("");
-    setExpandedRun("");
+    setExpandedRun(next.expandedRun);
     notice("");
   }
   function button(
@@ -247,6 +295,10 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       </Pressable>
     );
   }
+  function disclosure(key: string, label: string) {
+    return button(label, () => setSections((current) => ({ ...current, [key]: !current[key] })),
+      key, Boolean(sections[key]));
+  }
   const line = (v: string, bold = false) => (
     <Text
       selectable
@@ -260,10 +312,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     value: string,
     onChange: (v: string) => void,
     multi = false,
+    showLabel = true,
   ) {
     return (
       <View key={label} style={{ gap: 3 }}>
-        {line(label)}
+        {showLabel && line(label)}
         <TextInput
           accessibilityLabel={label}
           value={value}
@@ -371,21 +424,21 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       if (tid) args.parent_id = tid;
       const d = card.parse(await call({ op: "task.create", args }));
       if (pid && pid !== d.project_id) setPid(d.project_id);
-      choose(d.id);
+      openCard(d.id);
       setNewTitle("");
     });
-  function start(mode: string) {
-    if (!t) return;
+  function start(mode: string, target = t, targetRevision = revision) {
+    if (!target) return;
     void act(async () => {
-      const last = t.runs.find((v) => v.mode !== "plan");
-      const request_id = [t.id, mode, revision, last?.id ?? "first"].join("/");
+      const last = target.runs.find((v) => v.mode !== "plan");
+      const request_id = [target.id, mode, targetRevision, last?.id ?? "first"].join("/");
       const r = run.parse(
         await call({
           op: "run.start",
           args: {
-            task_id: t.id,
+            task_id: target.id,
             mode,
-            expected_revision: revision,
+            expected_revision: targetRevision,
             request_id,
           },
         }),
@@ -395,15 +448,24 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       }
     });
   }
-  const active = t?.runs.find(
-    (r) =>
-      r.mode !== "plan" && ["queued", "working", "review"].includes(r.state),
-  );
+  const active = t && activeRun(t);
+  const mobileParent = t?.parent_id ? cards.find((item) => item.id === t.parent_id) : undefined;
+  function bodyField(key: keyof typeof names) {
+    if (!t) return null;
+    const folded = t.parent_id && (key === "spec" || key === "decisions");
+    const label = folded ? (key === "spec" ? "상세 명세" : "결정 이유") : names[key];
+    return <View key={key}>
+      {folded && disclosure(key, label)}
+      {(!folded || sections[key]) && (t.status === "done"
+        ? line((folded ? "" : label + " · ") + t[key])
+        : field(label, draft[key], (value) => setDraft((d) => ({ ...d, [key]: value })), key !== "title", !folded))}
+    </View>;
+  }
   const chosenProject = projects.find((p) => p.id === pid);
   const completedChildren =
     t?.children.filter((child) => child.status === "done") ?? [];
   const childButton = (ch: Card) =>
-    button(ch.title + " · " + stages[ch.status], () => choose(ch.id), ch.id);
+    button(ch.title + " · " + stages[ch.status], () => openCard(ch.id), ch.id);
   const peers = t
     ? cards.filter((v) => v.project_id === t.project_id && v.id !== t.id && v.parent_id === t.parent_id)
     : [];
@@ -419,11 +481,23 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         ),
       v.id,
     );
-  return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: c.surface0 }}
-      contentContainerStyle={{ gap: 12, padding: layout.compact ? 12 : 22 }}
-    >
+  const taskProjectId = t?.project_id ?? cards.find((item) => item.id === tid)?.project_id;
+  const taskProject = projects.find((p) => p.id === taskProjectId);
+  const desktop = Boolean(tid) && !layout.compact;
+  const entry = cards.find((v) => v.id === tid);
+  const parent = parentDetail?.id === (entry?.parent_id ?? tid) ? parentDetail : null;
+  const parentRun = parent && activeRun(parent);
+  const dependenciesDone = (card: Card) => card.after.every((id) => cards.some((v) => v.id === id && v.status === "done"));
+  const executable = (card: Card) => Boolean(card.instruction && card.acceptance);
+  const remaining = parent?.children.filter((v) => ["todo", "planning", "ready"].includes(v.status) && !["human", "individual"].includes(v.owner ?? "")) ?? [];
+  const batchAvailable = parent && !archived && parent.status !== "done" && dependenciesDone(parent)
+    && (!parentRun || (parentRun.mode === "manual" && parentRun.state === "working"))
+    && remaining.length > 0 && remaining.every(executable);
+  const delegateAvailable = t && !archived && !t.children.length && t.status !== "done" && !active
+    && t.owner !== "human" && executable(t) && dependenciesDone(t)
+    && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
+  const body = <>
+      {!tid && <>
       {line(chosenProject?.title ?? "전체 프로젝트", true)}
       <View style={row}>
         {button("전체 프로젝트", () => { setPid(""); choose(""); })}
@@ -498,13 +572,19 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       )}
       {chosenProject && line("프로젝트 폴더 · " + (chosenProject.cwd || "전용 작업 폴더"))}
       {chosenProject?.work_paths.map((path) => <View key={path}>{line("작업 폴더 · " + path)}</View>)}
+      </>}
       {Boolean(error || msg) && line(error || msg)}
-      {tid && (
-        <View style={row}>
-          {button("보드로 돌아가기", () => choose(""))}
-          {t?.parent_id && button("상위 카드 열기", () => choose(t.parent_id!))}
-        </View>
-      )}
+      {mobileParent && layout.compact && <View style={{ gap: 6 }}>
+        {disclosure("parent", mobileParent.title)}
+        {sections.parent && <View style={box}>
+          {line("목표", true)}
+          {line(mobileParent.what || mobileParent.instruction || "미입력")}
+          {!!mobileParent.why && line(mobileParent.why)}
+          {line("인수조건", true)}
+          {line(mobileParent.acceptance || "미입력")}
+          {button("상위 카드 열기", () => openCard(mobileParent.id))}
+        </View>}
+      </View>}
       {projects.length > 0 &&
         (!tid || (t && !t.parent_id && t.status !== "done" && !active)) &&
         button(tid ? "하위 카드로 분할" : "카드 만들기", () => {
@@ -523,7 +603,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         </View>
       )}
       {!tid && (
-        <ScrollView horizontal>
+        <ReadingScroll page={page} horizontal>
           <View style={{ gap: 6 }}>
             <View style={gridRow}>
               <View style={projectCell}>{line("프로젝트", true)}</View>
@@ -539,25 +619,29 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                     {key === "done" && group.length > 0 && completedToggle(p.id, "완료 카드", group.length)}
                     {(key !== "done" || expandedCompleted.has(p.id)) && group.map((task) => {
                       const children = cards.filter((child) => child.parent_id === task.id);
-                      return <Pressable key={task.id} accessibilityRole="button" disabled={busy}
-                        onPress={() => choose(task.id)} style={box}>
-                        <Text style={{ color: c.foreground, fontWeight: "700" }}>{task.title}</Text>
+                      return <View key={task.id} style={box}>
+                        {button(task.title, () => openCard(task.id), task.id)}
                         {children.length > 0 && line("하위 " + children.filter((ch) => ch.status === "done").length + "/" + children.length + " 완료")}
-                        {children.map((ch) => <Text key={ch.id} numberOfLines={1} style={{ color: c.foreground }}>
-                          {stages[ch.status] + " · " + ch.title}
-                        </Text>)}
-                      </Pressable>;
+                        {children.map((ch) => <Pressable key={ch.id} accessibilityRole="button"
+                          accessibilityLabel={ch.title} disabled={busy} onPress={() => openCard(ch.id)}>
+                          <Text numberOfLines={1} style={{ color: c.foreground }}>{stages[ch.status] + " · " + ch.title}</Text>
+                        </Pressable>)}
+                      </View>;
                     })}
                   </View>;
                 })}
               </View>
             ))}
           </View>
-        </ScrollView>
+        </ReadingScroll>
       )}
       {t && (
         <View style={{ gap: 12 }}>
-          {line(t.title + " · " + stages[t.status], true)}
+          {!desktop && line(t.title + " · " + stages[t.status], true)}
+          {desktop && !t.parent_id && <View style={box}>
+            {line(names.spec, true)}{line(t.spec || "—")}
+            {line(names.decisions, true)}{line(t.decisions || "—")}
+          </View>}
           <View style={row}>
             {line("카드 ID · " + t.id)}
             {button(
@@ -573,16 +657,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               revision +
               (revision === t.revision ? "" : " · 새 판본 v" + t.revision),
           )}
-          {t.status !== "done" ? (
-            <View style={box}>
-              {(Object.keys(names) as (keyof typeof names)[]).map((k) =>
-                field(
-                  names[k],
-                  draft[k],
-                  (v) => setDraft((d) => ({ ...d, [k]: v })),
-                  k !== "title",
-                ),
-              )}
+          <View style={box}>
+            {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
+            {t.status !== "done" && (
               <View style={row}>
                 {button(
                   "본문 저장",
@@ -608,18 +685,8 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                   reload((n) => n + 1);
                 })}
               </View>
-            </View>
-          ) : (
-            Object.keys(names).map((k) => (
-              <View key={k}>
-                {line(
-                  names[k as keyof typeof names] +
-                    " · " +
-                    t[k as keyof typeof names],
-                )}
-              </View>
-            ))
-          )}
+            )}
+          </View>
           {!archived && t.status !== "done" && !active && (
             <View style={row}>
               {["todo", "planning", "ready"].includes(t.status) &&
@@ -632,10 +699,13 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                       await call({ op: "task.ready", args: { id: t.id } });
                     }),
                 )}
-              {button("직접 수행", () => start("manual"))}
-              {t.children.length
+              {t.can_start_manual && t.revision === revision && <View style={{ gap: 6 }}>
+                {disclosure("actions", "추가 작업")}
+                {sections.actions && button("직접 수행", () => start("manual"))}
+              </View>}
+              {!desktop && (t.children.length
                 ? button("나머지 일괄 위임", () => start("batch"))
-                : button("개별 위임", () => start("delegate"))}
+                : button("개별 위임", () => start("delegate")))}
               {t.parent_id &&
                 button(
                   t.owner === "human" ? "사람 담당 해제" : "사람 담당 예약",
@@ -652,14 +722,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 )}
             </View>
           )}
-          {!archived && active?.mode === "manual" &&
+          {!desktop && !archived && active?.mode === "manual" &&
             active.state === "working" &&
             t.children.length > 0 &&
             button("나머지 일괄 위임", () => start("batch"))}
-          {t.children.filter((ch) => ch.status !== "done").map(childButton)}
-          {completedChildren.length > 0 &&
+          {!desktop && t.children.filter((ch) => ch.status !== "done").map(childButton)}
+          {!desktop && completedChildren.length > 0 &&
             completedToggle(t.id, "완료된 하위 카드", completedChildren.length)}
-          {expandedCompleted.has(t.id) && completedChildren.map(childButton)}
+          {!desktop && expandedCompleted.has(t.id) && completedChildren.map(childButton)}
           {!active && t.status !== "done" && (
             <View style={box}>
               {line("선행 카드", true)}
@@ -740,7 +810,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             </View>
           )}
           {t.links.map(resource)}
-          {t.runs.map((r) => (
+          {t.parent_id && disclosure("history", "지난 실행 이력")}
+          {t.parent_id && sections.history && !t.runs.some((r) => r.id !== active?.id) && line("지난 실행이 없습니다.")}
+          {t.runs.filter((r) => !t.parent_id || r.id === active?.id || sections.history).map((r) => (
             <View key={r.id} style={box}>
               {line(
                 runMode[r.mode] +
@@ -793,6 +865,54 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           })}
         </View>
       )}
-    </ScrollView>
+  </>;
+  const header = { ...row, alignItems: "center", padding: 8, borderBottomWidth: 1, borderColor: c.border } as const;
+  return (
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}>
+      {!!tid && <View style={{ ...row, alignItems: "center", padding: 8, borderBottomWidth: 1, borderColor: c.border }}>
+        {button("← 뒤로", back)}
+        {line(taskProject?.title ?? chosenProject?.title ?? "", true)}
+      </View>}
+      {desktop ? (
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
+          <View key={entry?.parent_id ?? tid} style={{ flex: 2, minWidth: 0, borderRightWidth: 1, borderColor: c.border }}>
+            {parent && <>
+              <View style={header}>
+                {button(parent.title, () => openCard(parent.id))}
+                {batchAvailable && button("나머지 일괄 위임", () => start("batch", parent, parent.revision))}
+              </View>
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
+                {line("상위 목표", true)}
+                {[parent.why, parent.what].filter(Boolean).map((goal, index) => <View key={index}>{line(goal)}</View>)}
+                {!parent.why && !parent.what && line(parent.instruction || "—")}
+                {line("인수조건", true)}{line(parent.acceptance || "—")}
+                {parent.children.length > 0 && line("하위 작업", true)}
+                {parent.children.filter((ch) => ch.status !== "done").map(childButton)}
+                {parent.children.some((ch) => ch.status === "done") &&
+                  completedToggle(parent.id, "완료된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
+                {expandedCompleted.has(parent.id) && parent.children.filter((ch) => ch.status === "done").map(childButton)}
+              </ScrollView>
+            </>}
+          </View>
+          <View style={{ flex: 3, minWidth: 0 }}>
+            {t && <>
+              <View style={header}>
+                {line(t.title + " · " + stages[t.status], true)}
+                {delegateAvailable && button("개별 위임", () => start("delegate"))}
+              </View>
+              <ReadingScroll key={tid} page={page} style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 12 }}>
+                {body}
+              </ReadingScroll>
+            </>}
+            {!t && line(error || "카드를 불러오는 중…")}
+          </View>
+        </View>
+      ) : (!tid || t) ? (
+        <ReadingScroll key={tid || "kanban"} page={page} style={{ flex: 1 }}
+          contentContainerStyle={{ gap: 12, padding: layout.compact ? 12 : 22 }}>
+          {body}
+        </ReadingScroll>
+      ) : line(error || "카드를 불러오는 중…")}
+    </View>
   );
 }

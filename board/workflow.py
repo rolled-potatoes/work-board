@@ -3,7 +3,7 @@ import json
 import os
 
 from .cards import check_revision, executable, links, text
-from .db import dump, now, require, uid
+from .db import BoardError, dump, now, require, uid
 
 AGENT_MODES = ("plan", "delegate", "batch")
 
@@ -66,6 +66,28 @@ def reconnect(s, run):
     return s.run(run["id"])
 
 
+def execution_predecessors(s, task):
+    parent_run = s.active(task["parent_id"]) if task["parent_id"] else None
+    if parent_run and parent_run["mode"] == "batch":
+        require(task["owner"] in ("human", "individual"), "오케스트레이터가 맡은 카드입니다.")
+    proofs = predecessors(s, task)
+    require(proofs is not None, "선행 카드의 검증 완료를 기다립니다.")
+    return proofs
+
+
+def task_detail(s, id):
+    task = s.detail(id)
+    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] == "done" or s.active(id))
+    if allowed:
+        try:
+            execution_predecessors(s, task)
+            if not task["children"]:
+                executable(task)
+        except BoardError:
+            allowed = False
+    return dict(task, can_start_manual=allowed)
+
+
 def start(s, task_id, mode, request_id=None, expected_revision=None):
     require(mode in ("manual", *AGENT_MODES), "지원하지 않는 실행 방식입니다.", "invalid")
     task = s.task(task_id)
@@ -101,12 +123,7 @@ def start(s, task_id, mode, request_id=None, expected_revision=None):
             run = new_run(s, mode, snap)
             s.status(task_id, "planning")
         else:
-            parent_run = s.active(task["parent_id"]) if task["parent_id"] else None
-            if parent_run and parent_run["mode"] == "batch":
-                require(task["owner"] in ("human", "individual"), "오케스트레이터가 맡은 카드입니다.")
-            proofs = predecessors(s, task)
-            require(proofs is not None, "선행 카드의 검증 완료를 기다립니다.")
-            snap["predecessors"] = proofs
+            snap["predecessors"] = execution_predecessors(s, task)
             if mode == "batch":
                 require(snap["children"], "일괄 위임하려면 하위 카드를 먼저 만드세요.")
                 s.db.execute("UPDATE tasks SET owner='batch' WHERE id=?", (task_id,))

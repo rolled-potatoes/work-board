@@ -92,6 +92,7 @@ export const run = z.object({
   ),
 });
 export const detail = card.extend({
+  can_start_manual: z.boolean().optional(),
   children: z.array(card),
   runs: z.array(run),
 });
