@@ -2,11 +2,23 @@
 import os
 
 from . import cards, deletion, workflow
-from .db import BoardError, require
+from .db import BoardError, now, require
 
 
-def projects(s):
-    return s.rows("SELECT * FROM projects ORDER BY rowid")
+def projects(s, status="active"):
+    require(status in ENUMS["status"], "프로젝트 목록 구분을 확인하세요.", "invalid")
+    return s.rows("SELECT * FROM projects WHERE (archived_at IS NOT NULL)=? ORDER BY rowid",
+                  status == "archived")
+
+
+def archive(s, id):
+    s.db.execute("UPDATE projects SET archived_at=COALESCE(archived_at, ?) WHERE id=?", (now(), id))
+    return s.project(id)
+
+
+def restore(s, id):
+    s.db.execute("UPDATE projects SET archived_at=NULL WHERE id=?", (id,))
+    return s.project(id)
 
 
 def tasks(s, project_id):
@@ -28,7 +40,9 @@ def resume(s, id):
 
 # Positional parameters, optional parameters, implementation.
 OPERATIONS = {
-    "project.list": ((), (), projects),
+    "project.list": ((), ("status",), projects),
+    "project.archive": (("id",), (), archive),
+    "project.restore": (("id",), (), restore),
     "project.create": (("title",), ("cwd",), cards.project_create),
     "project.show": (("id",), (), lambda s, id: s.project(id)),
     "project.delete": (("id",), (), deletion.project_delete),
@@ -50,7 +64,7 @@ OPERATIONS = {
 }
 LISTS = {"after", "links", "result_links"}
 READS = {k for k in OPERATIONS if k.endswith((".show", ".list"))}
-ENUMS = {"mode": ["plan", "manual", "delegate", "batch"],
+ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
 
 

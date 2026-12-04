@@ -27,7 +27,7 @@ def directory(value):
 
 def project_create(s, title, cwd=None):
     id = uid()
-    s.db.execute("INSERT INTO projects VALUES(?,?,?,?)",
+    s.db.execute("INSERT INTO projects(id,title,cwd,created_at) VALUES(?,?,?,?)",
                  (id, text(title, "프로젝트 이름"), directory(cwd), now()))
     return s.project(id)
 

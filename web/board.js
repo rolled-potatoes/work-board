@@ -39,6 +39,7 @@ const fields = [
   "acceptance",
   "links",
 ];
+let archived = false;
 let projects = [],
   cards = [],
   projectId = "",
@@ -148,7 +149,7 @@ function chat(run) {
 }
 async function refresh() {
   const gen = ++renderGeneration;
-  const options = await api("project.list");
+  const options = await api("project.list", { status: archived ? "archived" : "active" });
   if (gen !== renderGeneration) return;
   projects = options;
   if (!projects.some((p) => p.id === projectId))
@@ -176,12 +177,15 @@ async function refresh() {
   $("project").replaceChildren(
     ...projects.map((p) => new Option(p.title, p.id)),
   );
+  $("archive-list").setAttribute("aria-pressed", String(archived));
+  $("archive-list").textContent = archived ? "활성 프로젝트 보기" : "보관된 프로젝트";
+  $("new-project").hidden = archived;
   $("project").value = projectId;
   const p = projects.find((x) => x.id === projectId);
   $("project-title").textContent = p?.title || "작업 보드";
   $("project-path").textContent =
     p?.cwd ||
-    (p ? "전용 작업 폴더" : "프로젝트를 만들어 첫 카드를 추가하세요.");
+    (p ? "전용 작업 폴더" : archived ? "보관된 프로젝트가 없습니다." : "프로젝트를 만들어 첫 카드를 추가하세요.");
   $("edit-project").disabled = $("new-task").disabled = !p;
   renderColumns();
   if (detail) {
@@ -229,6 +233,8 @@ function renderColumns() {
 }
 function projectDialog(edit) {
   editingProject = edit ? projectId : "";
+  $("archive-project").hidden = !edit;
+  $("archive-project").textContent = archived ? "프로젝트 복원" : "프로젝트 보관";
   $("delete-project").hidden = !edit;
   const p = edit ? projects.find((p) => p.id === projectId) : {};
   const f = $("project-form");
@@ -311,13 +317,13 @@ function renderDetail() {
   if (t.parent_id)
     acts.append(action("상위 카드 열기", () => openCard(t.parent_id)));
   if (
-    active?.mode === "manual" &&
+    !archived && active?.mode === "manual" &&
     active.state === "working" &&
     t.children.length
   ) {
     acts.append(action("나머지 일괄 위임", () => start("batch")));
   }
-  if (!frozen && !active) {
+  if (!archived && !frozen && !active) {
     if (["todo", "planning", "ready"].includes(t.status)) {
       acts.append(
         action("기획 맡기기", () => start("plan")),
@@ -530,6 +536,16 @@ function renderReview(t, r) {
 }
 $("new-project").onclick = () => projectDialog(false);
 $("edit-project").onclick = () => projectDialog(true);
+$("archive-list").onclick = () => guarded(async () => {
+  archived = !archived;
+  await refresh();
+});
+$("archive-project").onclick = () => guarded(async () => {
+  await api(archived ? "project.restore" : "project.archive", { id: editingProject });
+  $("project-dialog").close();
+  await refresh();
+  status(archived ? "프로젝트를 복원했습니다." : "프로젝트를 보관하고 대기 중인 실행을 멈췄습니다.");
+});
 $("delete-project").onclick = () =>
   guarded(async () => {
     const project = projects.find((item) => item.id === editingProject);

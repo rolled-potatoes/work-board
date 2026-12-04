@@ -38,7 +38,7 @@ def database():
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
-    id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT, created_at TEXT NOT NULL
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT, created_at TEXT NOT NULL, archived_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects,
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS requests (
     key TEXT PRIMARY KEY, intent TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 """
 
 
@@ -82,10 +82,18 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            self.db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
-        elif version != 1:
-            raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
+        if version != 2:
+            with self.transaction():
+                version = self.db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 0:
+                    for statement in SCHEMA.split(";"):
+                        if statement.strip():
+                            self.db.execute(statement)
+                elif version == 1:
+                    self.db.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
+                    self.db.execute("PRAGMA user_version=2")
+                elif version != 2:
+                    raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):
         return self

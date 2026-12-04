@@ -10,6 +10,8 @@ export const rpc = defineRpc({
       "project.show",
       "project.edit",
       "project.delete",
+      "project.archive",
+      "project.restore",
       "task.list",
       "task.show",
       "task.create",

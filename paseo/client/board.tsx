@@ -63,6 +63,7 @@ const split = (str: string) =>
 export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const call = useRpc(rpc),
     c = theme.colors;
+  const [archived, setArchived] = useState(false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(""),
     [cards, setCards] = useState<Card[]>([]),
@@ -114,7 +115,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       try {
         const ps = project
           .array()
-          .parse(await call({ op: "project.list", args: {} }));
+          .parse(await call({ op: "project.list", args: { status: archived ? "archived" : "active" } }));
         const p = ps.find((v) => v.id === pid) ?? ps[0];
         const items = p
           ? card
@@ -168,7 +169,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat]);
+  }, [call, pid, tid, nonce, openChat, archived]);
 
   async function act(fn: () => Promise<void>, success = "저장했습니다.") {
     if (lock.current) return;
@@ -407,7 +408,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             p.id,
           ),
         )}
-        {button("프로젝트 만들기", () => {
+        {button(archived ? "활성 프로젝트 보기" : "보관된 프로젝트", () => {
+          choose("");
+          setPid("");
+          setProjects([]);
+          setCards([]);
+          setArchived(!archived);
+        })}
+        {!archived && button("프로젝트 만들기", () => {
           setConfirmDelete("");
           setProjectForm("create");
           setTitle("");
@@ -427,6 +435,12 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           {field("실행 경로 (선택)", cwd, setCwd)}
           <View style={row}>
             {button("프로젝트 저장", saveProject)}
+            {projectForm === "edit" && chosenProject && button(archived ? "프로젝트 복원" : "프로젝트 보관", () =>
+              void act(async () => {
+                await call({ op: archived ? "project.restore" : "project.archive", args: { id: chosenProject.id } });
+                choose("");
+              }, archived ? "프로젝트를 복원했습니다." : "프로젝트를 보관하고 대기 중인 실행을 멈췄습니다.")
+            )}
             {button("취소", () => {
               setProjectForm(null);
               setConfirmDelete("");
@@ -568,7 +582,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               </View>
             ))
           )}
-          {t.status !== "done" && !active && (
+          {!archived && t.status !== "done" && !active && (
             <View style={row}>
               {["todo", "planning", "ready"].includes(t.status) &&
                 button("기획 맡기기", () => start("plan"))}
@@ -600,7 +614,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 )}
             </View>
           )}
-          {active?.mode === "manual" &&
+          {!archived && active?.mode === "manual" &&
             active.state === "working" &&
             t.children.length > 0 &&
             button("나머지 일괄 위임", () => start("batch"))}

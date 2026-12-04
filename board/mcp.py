@@ -9,6 +9,8 @@ from .db import BoardError, dump
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DESCRIPTIONS = {
     "project.list": "List local projects.", "project.show": "Read project and execution directory.",
+    "project.archive": "Archive the project and pause pending deliveries.",
+    "project.restore": "Restore the project and resume pending deliveries.",
     "project.create": "Create a project in an existing absolute directory.",
     "project.delete": "Delete the project, its cards and board execution history.",
     "project.edit": "Edit project name or execution directory for future runs.",

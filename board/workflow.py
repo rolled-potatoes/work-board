@@ -68,6 +68,8 @@ def reconnect(s, run):
 
 def start(s, task_id, mode, request_id=None, expected_revision=None):
     require(mode in ("manual", *AGENT_MODES), "지원하지 않는 실행 방식입니다.", "invalid")
+    task = s.task(task_id)
+    require(not s.project(task["project_id"])["archived_at"], "실행하려면 프로젝트를 먼저 복원하세요.")
     intent = dump([task_id, mode, expected_revision])
     if request_id is not None:
         text(request_id, "요청 ID")
@@ -75,7 +77,6 @@ def start(s, task_id, mode, request_id=None, expected_revision=None):
         if old:
             require(old["intent"] == intent, "다른 요청에 사용한 요청 ID입니다.")
             return reconnect(s, s.run(old["run_id"]))
-    task = s.task(task_id)
     if mode == "plan":
         row = s.one("SELECT id FROM runs WHERE task_id=? AND mode='plan'", task_id)
         current = s.run(row["id"]) if row else None

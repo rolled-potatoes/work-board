@@ -16,6 +16,7 @@
       <div class="project-nav">
         <label for="project">프로젝트</label
         ><select id="project"></select>
+        <button id="archive-list" aria-pressed="false">보관된 프로젝트</button>
         <button id="new-project">프로젝트 만들기</button>
       </div>
     </header>
@@ -47,6 +48,7 @@
         </p>
         <div class="actions">
           <button class="primary">프로젝트 저장</button>
+          <button type="button" id="archive-project" hidden>프로젝트 보관</button>
           <button type="button" id="delete-project" class="danger" hidden>
             프로젝트 삭제
           </button>

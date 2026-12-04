@@ -17,8 +17,14 @@ COMMAND = ROOT / "workboard"
 POLL_SECONDS = 4
 
 
+# An archived project still collects responses to work already sent.
+ELIGIBLE_JOBS = """FROM jobs j JOIN runs t ON t.id=j.target_id
+                   JOIN tasks card ON card.id=t.task_id JOIN projects p ON p.id=card.project_id
+                   WHERE j.phase!='done' AND (p.archived_at IS NULL OR j.phase='observe' OR j.kind='reconnect')"""
+
+
 def pending(s):
-    return bool(s.one("SELECT 1 FROM jobs WHERE phase!='done' LIMIT 1"))
+    return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " LIMIT 1"))
 
 
 def lock_worker(s):
@@ -138,6 +144,10 @@ def apply_reply(s, job, reply):
     return "done"
 
 
+def eligible(s, job):
+    return s.one("SELECT 1 " + ELIGIBLE_JOBS + " AND j.id=? AND j.phase=?", job["id"], job["phase"])
+
+
 def still_pending(s, job):
     return s.one("SELECT 1 FROM jobs WHERE id=? AND phase=? AND phase!='done'", job["id"], job["phase"]) is not None
 
@@ -146,7 +156,7 @@ def deliver(path, job):
     with Store(path) as s:
         try:
             with s.transaction(write=False):
-                if not still_pending(s, job):
+                if not eligible(s, job):
                     return
                 target = s.run(job["target_id"])
                 request = request_for(s, job)
@@ -163,7 +173,7 @@ def deliver(path, job):
                 request["provider"] = resolved
             if request["op"] in ("create", "notify"):
                 with s.transaction():
-                    if not still_pending(s, job):
+                    if not eligible(s, job):
                         return
                     s.db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
                                     job_id TEXT PRIMARY KEY REFERENCES jobs, request TEXT NOT NULL)""")
@@ -185,8 +195,7 @@ def deliver(path, job):
 
 def due_jobs(s):
     # One review turn at a time in each coordinator chat. Other chats are independent.
-    return s.rows("""SELECT j.* FROM jobs j JOIN runs t ON t.id=j.target_id
-                     WHERE j.phase!='done' AND j.next_at<=?
+    return s.rows("SELECT j.* " + ELIGIBLE_JOBS + """ AND j.next_at<=?
                      AND (j.kind!='verify' OR (t.agent_id IS NOT NULL AND NOT EXISTS (
                          SELECT 1 FROM jobs earlier WHERE earlier.target_id=j.target_id
                          AND earlier.kind='verify' AND earlier.phase!='done' AND earlier.rowid<j.rowid)))

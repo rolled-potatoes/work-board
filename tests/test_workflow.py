@@ -163,6 +163,44 @@ class WorkflowTest(unittest.TestCase):
             self.assertFalse(self.store.rows(f"SELECT * FROM {table}"))
         self.assertFalse(self.store.rows("PRAGMA foreign_key_check"))
 
+    def test_archive_pauses_waiting_deliveries_and_restores_same_run(self):
+        task = self.task("대기 중")
+        run = self.start(task, "delegate")
+        job, = worker.due_jobs(self.store)
+        archived = self.call("project.archive", id=self.pid)
+        self.assertEqual(self.call("project.list"), [])
+        self.assertEqual(self.call("project.list", status="archived"), [archived])
+        self.assertFalse(worker.pending(self.store))
+        self.assertEqual(worker.due_jobs(self.store), [])
+        with patch.object(worker, "exchange") as exchange:
+            worker.deliver(self.path, job)
+            exchange.assert_not_called()
+        with self.assertRaisesRegex(BoardError, "복원"):
+            self.start(task, "manual")
+        self.call("project.restore", id=self.pid)
+        self.assertEqual(worker.due_jobs(self.store), [job])
+        self.assertEqual(self.store.run(run["id"]), run)
+
+    def test_archive_during_send_still_collects_result(self):
+        with patch.dict(os.environ, WORKBOARD_EXECUTOR="/fixture"):
+            run = self.start(self.task("진행 중"), "delegate")
+        job, = worker.due_jobs(self.store)
+
+        def archive_during_send(executor, request):
+            self.call("project.archive", id=self.pid)
+            return {"chat_url": "fixture://sent", "agent_id": run["id"]}
+
+        with patch.object(worker, "exchange", side_effect=archive_during_send):
+            worker.deliver(self.path, job)
+        self.store.db.execute("UPDATE jobs SET next_at=0")
+        observe, = worker.due_jobs(self.store)
+        self.assertEqual(observe["phase"], "observe")
+        output = {"run_id": run["id"], "result": "산출물", "evidence": "확인"}
+        with patch.object(worker, "exchange", return_value={"status": "idle", "output": output}):
+            worker.deliver(self.path, observe)
+        self.assertEqual(self.store.run(run["id"])["result"], "산출물")
+        self.assertFalse(worker.pending(self.store))
+
     def test_no_paseo_manual_title_only_and_rework(self):
         self.assertIsNone(self.store.project(self.pid)["cwd"])
         card = self.call("task.create", project_id=self.pid, title="메모")
