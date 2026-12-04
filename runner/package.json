@@ -1,0 +1,6 @@
+{
+  "name": "workboard-paseo-runner",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@getpaseo/client": "0.18.2" }
+}

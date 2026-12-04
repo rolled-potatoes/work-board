@@ -1,0 +1,86 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const rpc = defineRpc({
+  name: "board.call",
+  input: z.object({
+    op: z.enum([
+      "project.list",
+      "project.create",
+      "project.show",
+      "project.edit",
+      "project.delete",
+      "task.list",
+      "task.show",
+      "task.create",
+      "task.edit",
+      "task.delete",
+      "task.depend",
+      "task.assign",
+      "task.ready",
+      "run.list",
+      "run.show",
+      "run.start",
+      "run.submit",
+      "run.review",
+      "run.resume",
+    ]),
+    args: z.record(
+      z.string(),
+      z.union([z.string(), z.array(z.string()), z.number()]),
+    ),
+  }),
+  output: z.json(),
+});
+
+export const stages = {
+  todo: "할 일",
+  planning: "기획 중",
+  ready: "실행 대기",
+  running: "진행 중",
+  review: "검토",
+  done: "완료",
+};
+export const project = z.object({
+  id: z.string(),
+  title: z.string(),
+  cwd: z.string().nullable(),
+});
+export const card = z.object({
+  id: z.string(),
+  project_id: z.string(),
+  parent_id: z.string().nullable(),
+  title: z.string(),
+  status: z.enum(["todo", "planning", "ready", "running", "review", "done"]),
+  revision: z.number(),
+  why: z.string(),
+  what: z.string(),
+  spec: z.string(),
+  decisions: z.string(),
+  instruction: z.string(),
+  acceptance: z.string(),
+  links: z.array(z.string()),
+  after: z.array(z.string()),
+  owner: z.string().nullable(),
+});
+export const run = z.object({
+  id: z.string(),
+  mode: z.string(),
+  state: z.string(),
+  agent_id: z.string().nullable(),
+  batch_id: z.string().nullable(),
+  result: z.string().nullable(),
+  evidence: z.string().nullable(),
+  review_note: z.string().nullable(),
+  links: z.array(z.string()),
+  snapshot: z.object({ task: card }).passthrough(),
+  deliveries: z.array(
+    z.object({ phase: z.string(), error: z.string().nullable() }),
+  ),
+});
+export const detail = card.extend({
+  children: z.array(card),
+  runs: z.array(run),
+});
+export type Card = z.infer<typeof card>;
+export type Detail = z.infer<typeof detail>;

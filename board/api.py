@@ -1,0 +1,129 @@
+"""The operation catalog is shared by the CLI, MCP, and both boards."""
+import os
+
+from . import cards, deletion, workflow
+from .db import BoardError, require
+
+
+def projects(s):
+    return s.rows("SELECT * FROM projects ORDER BY rowid")
+
+
+def tasks(s, project_id):
+    s.project(project_id)
+    return s.tasks(project_id)
+
+
+def runs(s, task_id):
+    s.task(task_id)
+    return s.history(task_id)
+
+
+def resume(s, id):
+    run = s.run(id)
+    s.db.execute("""UPDATE jobs SET next_at=0 WHERE phase!='done'
+                    AND (run_id=? OR target_id=?)""", (id, id))
+    return workflow.reconnect(s, run)
+
+
+# Positional parameters, optional parameters, implementation.
+OPERATIONS = {
+    "project.list": ((), (), projects),
+    "project.create": (("title",), ("cwd",), cards.project_create),
+    "project.show": (("id",), (), lambda s, id: s.project(id)),
+    "project.delete": (("id",), (), deletion.project_delete),
+    "project.edit": (("id",), ("title", "cwd"), cards.project_edit),
+    "task.list": (("project_id",), (), tasks),
+    "task.show": (("id",), (), lambda s, id: s.detail(id)),
+    "task.create": (("project_id", "title"), ("parent_id", *cards.FIELDS[1:]), cards.task_create),
+    "task.delete": (("id",), ("expected_revision",), deletion.task_delete),
+    "task.edit": (("id",), (*cards.FIELDS, "expected_revision"), cards.task_edit),
+    "task.depend": (("id", "after"), ("expected_revision",), cards.task_depend),
+    "task.assign": (("id", "owner"), (), cards.task_assign),
+    "task.ready": (("id",), (), cards.task_ready),
+    "run.start": (("task_id", "mode"), ("request_id", "expected_revision"), workflow.start),
+    "run.show": (("id",), (), lambda s, id: s.run(id)),
+    "run.list": (("task_id",), (), runs),
+    "run.submit": (("id", "result", "evidence"), ("result_links",), workflow.submit),
+    "run.review": (("id", "decision", "note"), (), workflow.review),
+    "run.resume": (("id",), (), resume),
+}
+LISTS = {"after", "links", "result_links"}
+READS = {k for k in OPERATIONS if k.endswith((".show", ".list"))}
+ENUMS = {"mode": ["plan", "manual", "delegate", "batch"],
+         "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
+
+
+def schema(name):
+    required, optional, _ = OPERATIONS[name]
+    props = {}
+    for key in required + optional:
+        if key in LISTS:
+            props[key] = {"type": "array", "items": {"type": "string"}}
+        elif key == "expected_revision":
+            props[key] = {"type": "integer", "minimum": 1}
+        elif key in ENUMS:
+            props[key] = {"type": "string", "enum": ENUMS[key]}
+        else:
+            props[key] = {"type": "string"}
+    return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
+
+
+def validate(name, args):
+    require(isinstance(name, str) and name in OPERATIONS, "알 수 없는 명령입니다.", "invalid")
+    require(isinstance(args, dict), "인자는 JSON 객체여야 합니다.", "invalid")
+    spec = schema(name)
+    require(set(spec["required"]) <= args.keys() <= spec["properties"].keys(),
+            "필수 인자 또는 인자 이름을 확인하세요.", "invalid")
+    for key, val in args.items():
+        if key in LISTS:
+            ok = isinstance(val, list) and all(isinstance(x, str) for x in val)
+        elif key == "expected_revision":
+            ok = type(val) is int and val > 0
+        else:
+            ok = isinstance(val, str)
+        require(ok, f"잘못된 {key} 자료형입니다.", "invalid")
+
+
+def authorize(s, actor, name, args):
+    """Agent MCP/CLI sessions inherit their binding. The local owner controls the machine."""
+    if not actor:
+        return
+    run = s.run(actor)
+    card_id = run["task_id"]
+    card = s.task(card_id)
+
+    def in_scope(id):
+        return id == card_id or s.task(id)["parent_id"] == card_id
+
+    if name == "project.show" and args["id"] == card["project_id"]:
+        return
+    if name in ("task.show", "task.edit", "task.depend"):
+        if in_scope(args["id"]) and (name == "task.show" or run["mode"] == "plan"):
+            return
+    if name == "task.create" and run["mode"] == "plan" and args.get("parent_id") == card_id:
+        return
+    if name == "run.show" and in_scope(s.run(args["id"])["task_id"]):
+        return
+    if name == "run.submit" and args["id"] == actor and run["mode"] == "delegate":
+        return
+    if name == "run.review" and run["mode"] == "batch" and s.run(args["id"])["batch_id"] == actor:
+        return
+    raise BoardError("연결된 대화의 담당 범위를 벗어난 명령입니다.", "forbidden")
+
+
+def invoke(s, name, args, *, actor=None, wake=True):
+    validate(name, args)
+    inherited = os.environ.get("WORKBOARD_RUN_ID")
+    require(not actor or not inherited or actor == inherited, "다른 실행의 담당자로 변경할 수 없습니다.", "forbidden")
+    actor = inherited or actor
+    with s.transaction(write=name not in READS):
+        authorize(s, actor, name, args)
+        kwargs = dict(args)
+        if name in ("run.submit", "run.review"):
+            kwargs["actor"] = actor
+        result = OPERATIONS[name][2](s, **kwargs)
+    if wake:
+        from .worker import wake_worker
+        wake_worker(s)
+    return result

@@ -1,0 +1,165 @@
+// Optional UI acceptance test. It owns its temporary DB and loopback server.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const { chromium } = await import(
+  process.env.WORKBOARD_PLAYWRIGHT || "playwright"
+);
+const bin = join(homedir(), ".local/bin/workboard");
+const dir = await mkdtemp(join(tmpdir(), "workboard-browser-"));
+const env = { ...process.env, WORKBOARD_DB: join(dir, "ui.db") };
+delete env.WORKBOARD_RUN_ID;
+function cli(...args) {
+  return JSON.parse(execFileSync(bin, args, { env, encoding: "utf8" }));
+}
+function card(project, title, parent) {
+  return cli(
+    "task",
+    "create",
+    project,
+    title,
+    "--instruction",
+    title,
+    "--acceptance",
+    "확인",
+    ...(parent ? ["--parent-id", parent] : []),
+  );
+}
+function finish(task) {
+  const run = cli("run", "start", task.id, "manual");
+  cli("run", "submit", run.id, "내용 작성", "직접 확인");
+  cli("run", "review", run.id, "accept", "내용 일치");
+}
+
+async function exercise(page, url, layout, sentinel) {
+  const project = cli("project", "create", "화면 검증 " + layout);
+  const done = card(project.id, "완료한 카드");
+  finish(done);
+  const parent = card(project.id, "작업 묶음");
+  const child = card(project.id, "마친 하위", parent.id);
+  const remaining = card(project.id, "남은 하위", parent.id);
+  finish(child);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(9000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  async function confirmDeletion(label, itemTitle, accept) {
+    const prompt = page.waitForEvent("dialog").then(async (dialog) => {
+      const message = dialog.message();
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+      assert(message.includes(itemTitle), message);
+    });
+    await Promise.all([prompt, button(label).click()]);
+  }
+  await page.goto(url);
+  await page.locator("#project").selectOption(project.id);
+  await page.getByRole("heading", { name: project.title }).waitFor();
+  const completedColumn = page.locator(".column").last();
+  assert.equal(await completedColumn.locator(".card").count(), 0);
+  await button("완료 카드 1개 펼치기").click();
+  await completedColumn.getByText(done.title).waitFor();
+  // A server poll must preserve the user's choice.
+  await page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api") && r.request().postDataJSON().op === "task.list",
+  );
+  await button("완료 카드 1개 접기").click();
+  assert.equal(await completedColumn.locator(".card").count(), 0);
+
+  await page
+    .locator("#columns .card")
+    .filter({ hasText: parent.title })
+    .click();
+  const children = page.locator("#children");
+  await children.getByText(remaining.title, { exact: false }).waitFor();
+  assert.equal(
+    await children.getByText(child.title, { exact: false }).count(),
+    0,
+  );
+  await button("완료된 하위 카드 1개 펼치기").click();
+  await button(child.title + " · 완료").click();
+  await confirmDeletion("카드 삭제", child.title, false);
+  assert.equal(cli("task", "show", child.id).status, "done");
+  await confirmDeletion("카드 삭제", child.title, true);
+  await page
+    .getByRole("heading", { name: parent.title, exact: true })
+    .waitFor();
+  assert.deepEqual(
+    cli("task", "show", parent.id).children.map((t) => t.id),
+    [remaining.id],
+  );
+  await confirmDeletion("카드 삭제", parent.title, true);
+  await page.locator("#detail").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    cli("task", "list", project.id).map((t) => t.id),
+    [done.id],
+  );
+
+  await button("프로젝트 편집").click();
+  await confirmDeletion("프로젝트 삭제", project.title, false);
+  assert.equal(cli("project", "show", project.id).title, project.title);
+  await confirmDeletion("프로젝트 삭제", project.title, true);
+  await page.getByRole("heading", { name: sentinel.title }).waitFor();
+  assert.deepEqual(
+    cli("project", "list").map((p) => p.id),
+    [sentinel.id],
+  );
+  assert.deepEqual(errors, []);
+  console.log(
+    layout + " · 완료 묶음 펼침·접힘, 카드·프로젝트 삭제 확인·취소 통과",
+  );
+}
+
+let server, browser;
+try {
+  const sentinel = cli("project", "create", "보존할 프로젝트");
+  server = spawn(bin, ["serve", "--port", "0"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const [url] = await once(createInterface({ input: server.stdout }), "line");
+  assert(url.startsWith("http://127.0.0.1:"));
+  browser = await chromium.launch({
+    channel: process.env.WORKBOARD_BROWSER_CHANNEL,
+  });
+  for (const [layout, viewport] of [
+    ["desktop", { width: 1440, height: 960 }],
+    ["mobile", { width: 390, height: 844 }],
+  ]) {
+    const page = await browser.newPage({
+      viewport,
+      isMobile: layout === "mobile",
+      hasTouch: layout === "mobile",
+      locale: "ko-KR",
+    });
+    await exercise(page, url, layout, sentinel);
+    await page.close();
+  }
+  const page = await browser.newPage();
+  const stale = card(sentinel.id, "다른 창에서 삭제할 카드");
+  await page.goto(url);
+  await page.getByRole("button", { name: stale.title }).click();
+  await page.getByRole("heading", { name: stale.title }).waitFor();
+  cli("task", "delete", stale.id);
+  await page.locator("#detail").waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "프로젝트 편집" }).click();
+  cli("project", "delete", sentinel.id);
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#new-task").isDisabled(), true);
+  assert.equal(await page.locator("#project option").count(), 0);
+  console.log("다른 창에서 카드·마지막 프로젝트를 삭제한 뒤 빈 보드로 복귀");
+} finally {
+  await browser?.close();
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const stopped = once(server, "exit");
+    server.kill();
+    await stopped;
+  }
+  await rm(dir, { recursive: true, force: true });
+}

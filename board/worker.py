@@ -1,0 +1,219 @@
+"""Recoverable local outbox. No external call holds a SQLite transaction."""
+import concurrent.futures
+import fcntl
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import workflow
+from .db import BoardError, Store, dump, require
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND = ROOT / "workboard"
+POLL_SECONDS = 4
+
+
+def pending(s):
+    return bool(s.one("SELECT 1 FROM jobs WHERE phase!='done' LIMIT 1"))
+
+
+def lock_worker(s):
+    fd = os.open(str(s.path) + ".worker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def wake_worker(s):
+    if not pending(s):
+        return
+    fd = lock_worker(s)
+    if fd is None:
+        return
+    try:
+        env = {**os.environ, "WORKBOARD_DB": str(s.path)}
+        env.pop("WORKBOARD_RUN_ID", None)
+        with open(str(s.path) + ".worker.log", "ab", buffering=0) as log:
+            subprocess.Popen([sys.executable, str(COMMAND), "worker", "--lock-fd", str(fd)],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                             pass_fds=(fd,), start_new_session=True, cwd=ROOT)
+    finally:
+        os.close(fd)
+
+
+def launch_prompt(run):
+    snap = dump(run["snapshot"])
+    if run["mode"] == "plan":
+        return (f"Workboard 카드 전용 기획 대화입니다. 카드 {run['task_id']}, 실행 {run['id']}. "
+                "로컬에 ~/.agents/references/planning/role.md가 있으면 그 기획 원칙도 활용하세요. "
+                "필요한 판단은 이 대화에서 사용자에게 묻고, 제안과 확정 결정을 구분하세요. "
+                "카드가 기록 원본입니다. 연결한 workboard MCP의 task_show로 현재 판본을 읽고, "
+                "명시적으로 합의한 왜·무엇·명세·결정과 이유·지시·인수조건을 task_edit로 저장하세요. "
+                "분할은 task_create(parent_id)와 task_depend를 사용하세요. 저장 후 실행을 시작하지 마세요.\n" + snap)
+    return (f"Workboard 실행 {run['id']}의 담당자입니다. 아래 고정 판본과 검증된 선행 결과로 "
+            "지시를 직접 수행하고 인수조건을 확인하세요. 다른 담당자의 변경을 보존하세요. "
+            "최종 JSON을 워커가 자동으로 제출합니다. MCP run_submit 또는 CLI run submit을 추가 호출하지 마세요. "
+            "최종 응답은 run_id, result(결과), evidence(실제로 확인한 근거), "
+            "links(자료·파일 경로나 URL 배열) 필드의 JSON입니다. 수행하지 못한 부분은 명시하세요.\n" + snap)
+
+
+def review_prompt(run):
+    return (f"오케스트레이터로서 하위 실행 {run['id']}의 결과를 독립 검증하세요. "
+            "인수조건과 실제 근거를 확인하고, 부족하면 수정 지시와 함께 반려하세요. "
+            "자신이 맡긴 이 실행만 검증하며 전체 완료는 사용자에게 남깁니다. "
+            "워커가 최종 JSON의 판정을 자동 기록합니다. MCP run_review 또는 CLI run review를 추가 호출하지 마세요. "
+            "최종 응답은 run_id(하위 실행 ID), decision(accept 또는 reject), note(검증 근거 또는 반려 사유)의 JSON입니다.\n"
+            + dump({k: run[k] for k in ("id", "snapshot", "result", "evidence", "links")}))
+
+
+def request_for(s, job):
+    run, target = s.run(job["run_id"]), s.run(job["target_id"])
+    snap = target["snapshot"]
+    op = {"launch": "create", "verify": "notify", "reconnect": "lookup"}[job["kind"]]
+    if job["phase"] == "observe":
+        op = "observe"
+    prompt = None
+    if op == "create" and target["mode"] != "batch":
+        prompt = launch_prompt(target)
+    elif op == "notify":
+        prompt = review_prompt(run)
+    return {"op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": job["id"],
+            "mode": target["mode"], "use_mcp": target["mode"] == "plan", "agent_id": target["agent_id"] or target["id"],
+            "title": f"{snap['task']['title']} · " + {"batch": "일괄 검증", "plan": "기획", "delegate": "실행"}[target["mode"]],
+            "cwd": snap["cwd"], "provider": target["provider"], "prompt": prompt,
+            "command": str(COMMAND), "db": str(s.path)}
+
+
+def exchange(executor, request):
+    args = ["node", str(ROOT / "runner/paseo.mjs")] if executor == "paseo" else [executor]
+    proc = subprocess.run(args, input=dump(request), text=True, capture_output=True, timeout=45)
+    if proc.returncode:
+        raise BoardError((proc.stderr or proc.stdout).strip()[-1200:] or f"실행기 종료 {proc.returncode}")
+    try:
+        reply = json.loads(proc.stdout)
+    except ValueError as e:
+        raise BoardError("실행기의 응답이 JSON이 아닙니다.") from e
+    require(isinstance(reply, dict) and reply.get("agent_id") == request["agent_id"]
+            and reply.get("run_id") == request["run_id"], "실제 에이전트와 실행 ID 연결을 확인할 수 없습니다.")
+    return reply
+
+
+def apply_reply(s, job, reply):
+    run = s.run(job["run_id"])
+    if job["kind"] == "reconnect":
+        require(reply.get("chat_url") == run["chat_url"], "기존 실행에 연결된 대화 주소가 다릅니다.")
+        return "done"
+    if job["kind"] == "verify" and run["state"] != "review":
+        return "done"
+    if job["phase"] == "send":
+        if job["kind"] == "launch":
+            url = reply.get("chat_url")
+            require(isinstance(url, str) and url, "대화 주소를 확인하지 못했습니다.")
+            s.db.execute("""UPDATE runs SET agent_id=?,chat_url=?,
+                            state=CASE WHEN state='queued' THEN 'working' ELSE state END WHERE id=?""",
+                         (reply["agent_id"], url, run["id"]))
+            if run["mode"] != "delegate" or run["state"] not in ("queued", "working"):
+                return "done"
+        return "observe"
+    if job["kind"] == "launch" and run["state"] not in ("queued", "working"):
+        return "done"
+    if reply.get("status") in ("running", "timeout"):
+        return "observe"
+    require(reply.get("status") == "idle", reply.get("error") or "담당 대화에서 실행기 상태와 권한을 확인하세요.")
+    output = reply.get("output")
+    require(isinstance(output, dict) and output.get("run_id") == run["id"],
+            "이 실행 ID의 결과를 기다립니다. 담당 대화에서 결과 형식을 확인하세요.")
+    if job["kind"] == "verify":
+        workflow.review(s, run["id"], output.get("decision"), output.get("note"), actor=job["target_id"])
+    else:
+        workflow.submit(s, run["id"], output.get("result"), output.get("evidence"),
+                        output.get("links"), actor=run["id"])
+    return "done"
+
+
+def still_pending(s, job):
+    return s.one("SELECT 1 FROM jobs WHERE id=? AND phase=? AND phase!='done'", job["id"], job["phase"]) is not None
+
+
+def deliver(path, job):
+    with Store(path) as s:
+        try:
+            with s.transaction(write=False):
+                if not still_pending(s, job):
+                    return
+                target = s.run(job["target_id"])
+                request = request_for(s, job)
+                snap = target["snapshot"]
+            directory = Path(snap["cwd"])
+            if not snap["project"]["cwd"]:
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            require(directory.is_dir(), "실행에 고정된 프로젝트 경로를 사용할 수 없습니다.")
+            if request["op"] == "create" and target["executor"] == "paseo" and "/" not in request["provider"]:
+                resolved = exchange("paseo", dict(request, op="resolve"))["provider"]
+                require(isinstance(resolved, str) and "/" in resolved, "실행기 기본 모델을 확인하지 못했습니다.")
+                with s.transaction():
+                    s.db.execute("UPDATE runs SET provider=? WHERE id=?", (resolved, target["id"]))
+                request["provider"] = resolved
+            if request["op"] in ("create", "notify"):
+                with s.transaction():
+                    if not still_pending(s, job):
+                        return
+                    s.db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
+                                    job_id TEXT PRIMARY KEY REFERENCES jobs, request TEXT NOT NULL)""")
+                    s.db.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?)", (job["id"], dump(request)))
+                    request = json.loads(s.one("SELECT request FROM deliveries WHERE job_id=?", job["id"])["request"])
+            reply = exchange(target["executor"], request)
+            with s.transaction():
+                if not still_pending(s, job):
+                    return
+                phase = apply_reply(s, job, reply)
+                s.db.execute("UPDATE jobs SET phase=?,error=NULL,attempts=0,next_at=? WHERE id=?",
+                             (phase, time.time() + POLL_SECONDS, job["id"]))
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as e:
+            delay = min(60, 2 ** min(job["attempts"] + 1, 6))
+            with s.transaction():
+                s.db.execute("UPDATE jobs SET error=?,attempts=attempts+1,next_at=? WHERE id=? AND phase!='done'",
+                             (str(e)[:1500], time.time() + delay, job["id"]))
+
+
+def due_jobs(s):
+    # One review turn at a time in each coordinator chat. Other chats are independent.
+    return s.rows("""SELECT j.* FROM jobs j JOIN runs t ON t.id=j.target_id
+                     WHERE j.phase!='done' AND j.next_at<=?
+                     AND (j.kind!='verify' OR (t.agent_id IS NOT NULL AND NOT EXISTS (
+                         SELECT 1 FROM jobs earlier WHERE earlier.target_id=j.target_id
+                         AND earlier.kind='verify' AND earlier.phase!='done' AND earlier.rowid<j.rowid)))
+                     ORDER BY j.next_at,j.rowid LIMIT 8""", time.time())
+
+
+def work(s, fd=None):
+    fd = lock_worker(s) if fd is None else fd
+    if fd is None:
+        return
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            while True:
+                with s.transaction():
+                    # Also settle receipts from clients that committed before this worker restarted.
+                    s.db.execute("""UPDATE jobs SET phase='done',error=NULL WHERE kind='verify' AND phase!='done'
+                                    AND run_id IN (SELECT id FROM runs WHERE state IN ('accepted','rejected'))""")
+                    if not pending(s):
+                        # Serialize idle exit with writers committing new deliveries.
+                        os.close(fd)
+                        fd = None
+                        return
+                    jobs = due_jobs(s)
+                if jobs:
+                    list(pool.map(lambda j: deliver(s.path, j), jobs))
+                else:
+                    time.sleep(1)
+    finally:
+        if fd is not None:
+            os.close(fd)

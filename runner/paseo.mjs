@@ -1,0 +1,121 @@
+import { createPaseoApi } from "@getpaseo/client";
+import { readResult } from "./result.mjs";
+import { connect } from "./connection.mjs";
+
+function outputSchema(mode) {
+  const string = { type: "string" };
+  const properties =
+    mode === "batch"
+      ? {
+          run_id: string,
+          decision: { type: "string", enum: ["accept", "reject"] },
+          note: string,
+        }
+      : {
+          run_id: string,
+          result: string,
+          evidence: string,
+          links: { type: "array", items: string },
+        };
+  return {
+    type: "object",
+    properties,
+    required: Object.keys(properties),
+    additionalProperties: false,
+  };
+}
+
+async function resolveProvider(paseo, selection, cwd) {
+  if (selection.includes("/")) return selection;
+  const catalog = await paseo.providers.listModels(selection, { cwd });
+  const models = (catalog.models ?? []).filter((m) => m.isSelectable !== false);
+  const model = models.find((m) => m.isDefault) ?? models[0];
+  if (!model)
+    throw new Error(
+      catalog.error ?? `사용 가능한 모델이 없습니다: ${selection}`,
+    );
+  return `${selection}/${model.id}`;
+}
+
+async function exchange(paseo, q) {
+  if (q.op === "resolve")
+    return {
+      run_id: q.run_id,
+      agent_id: q.agent_id,
+      provider: await resolveProvider(paseo, q.provider, q.cwd),
+    };
+  let agent = paseo.agents.ref(q.agent_id);
+  if (q.op === "create") {
+    const env = { WORKBOARD_DB: q.db, WORKBOARD_RUN_ID: q.run_id };
+    // Retry the whole persisted create-and-initial-prompt operation, including its daemon receipt.
+    agent = await paseo.agents.create({
+      agentId: q.agent_id,
+      idempotencyKey: q.run_id,
+      clientMessageId: q.message_id,
+      cwd: q.cwd,
+      title: q.title,
+      config: {
+        provider: await resolveProvider(paseo, q.provider, q.cwd),
+        ...((q.use_mcp ?? true)
+          ? {
+              mcpServers: {
+                workboard: {
+                  type: "stdio",
+                  command: q.command,
+                  args: ["mcp", "--as-run", q.run_id],
+                  env,
+                },
+              },
+            }
+          : {}),
+      },
+      metadata: { "workboard.run": q.run_id },
+      env,
+      ...(q.mode === "plan" ? {} : { outputSchema: outputSchema(q.mode) }),
+      ...(q.prompt ? { prompt: q.prompt } : {}),
+    });
+  }
+  const actual = await agent.refresh();
+  if (
+    !actual ||
+    agent.id !== q.agent_id ||
+    agent.metadata?.["workboard.run"] !== q.run_id
+  ) {
+    throw new Error("Paseo 에이전트의 실제 실행 연결이 일치하지 않습니다.");
+  }
+  const reply = {
+    run_id: q.run_id,
+    agent_id: agent.id,
+    chat_url: `paseo://h/${encodeURIComponent(agent.address.serverId)}/agent/${encodeURIComponent(agent.id)}`,
+  };
+  if (q.op === "notify") {
+    await agent.send(q.prompt, {
+      messageId: q.message_id,
+      activeTurnBehavior: "queue",
+    });
+  } else if (q.op === "observe") {
+    const finish = await agent.waitForFinish(700);
+    Object.assign(reply, { status: finish.status, error: finish.error });
+    if (finish.status === "permission")
+      reply.error = "담당 대화에서 권한 요청을 확인하세요.";
+    if (finish.status === "idle")
+      reply.output = readResult(finish.lastMessage, q.mode, q.subject_id);
+  }
+  return reply;
+}
+
+let daemon, paseo;
+try {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  const request = JSON.parse(input);
+  daemon = await connect();
+  paseo = createPaseoApi(daemon);
+  console.log(JSON.stringify(await exchange(paseo, request)));
+} catch (e) {
+  console.error(e.message);
+  process.exitCode = 1;
+} finally {
+  await paseo?.dispose();
+  await daemon?.close();
+}

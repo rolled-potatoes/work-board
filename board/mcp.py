@@ -1,0 +1,72 @@
+"""JSON-RPC 2.0, newline-delimited UTF-8 on stdio."""
+import json
+import sqlite3
+import sys
+
+from .api import OPERATIONS, invoke, schema
+from .db import BoardError, dump
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+DESCRIPTIONS = {
+    "project.list": "List local projects.", "project.show": "Read project and execution directory.",
+    "project.create": "Create a project in an existing absolute directory.",
+    "project.delete": "Delete the project, its cards and board execution history.",
+    "project.edit": "Edit project name or execution directory for future runs.",
+    "task.list": "Read the project's board.", "task.show": "Read card, children, revision and run history.",
+    "task.create": "Create a card or split a card using parent_id.",
+    "task.delete": "Delete the card, its children and their board execution history.",
+    "task.edit": "Save card fields. Pass expected_revision to detect concurrent edits.",
+    "task.depend": "Replace the list of predecessor IDs on a card.",
+    "task.ready": "Mark a planned card ready for execution.",
+    "task.assign": "Reserve a card for a person, or release the reservation.",
+    "run.start": "Explicitly start or resume planning, manual work, individual delegation or a batch.",
+    "run.show": "Read a pinned execution, conversation, results and delivery status.",
+    "run.list": "Read this card's execution history.", "run.submit": "Submit the assigned result and evidence.",
+    "run.review": "Accept with verification evidence or reject with a reason, as delegator.",
+    "run.resume": "Wake delivery for an existing run, retaining its IDs.",
+}
+
+
+def response(request, s, actor):
+    def error(code, message):
+        return {"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}
+    id = request.get("id") if isinstance(request, dict) else None
+    if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
+        return error(-32600, "Invalid request")
+    if "id" not in request:
+        return None
+    method = request["method"]
+    params = request.get("params", {})
+    if not isinstance(params, dict):
+        return error(-32602, "Invalid params")
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "workboard", "version": "1.0.0"}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{"name": n.replace(".", "_"), "description": DESCRIPTIONS[n],
+                             "inputSchema": schema(n)} for n in OPERATIONS]}
+    elif method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str) or name.replace("_", ".") not in OPERATIONS:
+            return error(-32602, "Unknown tool")
+        try:
+            value = invoke(s, name.replace("_", "."), params.get("arguments", {}), actor=actor)
+            result = {"content": [{"type": "text", "text": dump(value)}]}
+        except (BoardError, OSError, sqlite3.Error) as e:
+            result = {"isError": True, "content": [{"type": "text", "text": str(e)}]}
+    else:
+        return error(-32601, "Method not found")
+    return {"jsonrpc": "2.0", "id": id, "result": result}
+
+
+def serve(s, actor=None):
+    for line in sys.stdin:
+        try:
+            reply = response(json.loads(line), s, actor)
+        except ValueError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        if reply is not None:
+            print(dump(reply), flush=True)

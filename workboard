@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import sqlite3
+import sys
+
+from board.api import ENUMS, LISTS, OPERATIONS, invoke
+from board.db import BoardError, Store, dump
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="workboard", description="개인 프로젝트와 카드 작업 보드")
+    groups = p.add_subparsers(dest="group", required=True)
+    for group in ("project", "task", "run"):
+        commands = groups.add_parser(group).add_subparsers(dest="verb", required=True)
+        for name, (required, optional, _) in OPERATIONS.items():
+            prefix, verb = name.split(".")
+            if prefix != group:
+                continue
+            sub = commands.add_parser(verb)
+            for key in required + optional:
+                flag = key if key in required else "--" + key.replace("_", "-")
+                options = {}
+                if key in LISTS:
+                    options["nargs"] = "*" if key in required else "+"
+                if key in ENUMS:
+                    options["choices"] = ENUMS[key]
+                if key == "expected_revision":
+                    options["type"] = int
+                sub.add_argument(flag, **options)
+    groups.add_parser("rpc", help="read one {op,args} JSON request from stdin")
+    mcp = groups.add_parser("mcp", help="stdio MCP server")
+    mcp.add_argument("--as-run")
+    web = groups.add_parser("serve", help="serve the local board")
+    web.add_argument("--port", type=int, default=8765)
+    worker = groups.add_parser("worker", help="drain pending executor deliveries")
+    worker.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
+    return p
+
+
+def main():
+    os.umask(0o077)
+    a = parser().parse_args()
+    try:
+        with Store() as s:
+            if a.group == "mcp":
+                from board.mcp import serve
+                serve(s, a.as_run)
+                return 0
+            if a.group == "worker":
+                from board.worker import work
+                work(s, a.lock_fd)
+                return 0
+            if a.group == "serve":
+                from board.web import serve
+                serve(s, a.port)
+                return 0
+            if a.group == "rpc":
+                request = json.load(sys.stdin)
+                if not isinstance(request, dict):
+                    raise BoardError("JSON 객체가 필요합니다.")
+                result = invoke(s, request.get("op"), request.get("args", {}))
+            else:
+                args = {k: v for k, v in vars(a).items() if k not in ("group", "verb") and v is not None}
+                result = invoke(s, f"{a.group}.{a.verb}", args)
+            print(dump(result))
+        return 0
+    except (BoardError, OSError, ValueError, sqlite3.Error) as e:
+        print(dump({"error": {"code": getattr(e, "code", "error"), "message": str(e)}}))
+        return 1
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

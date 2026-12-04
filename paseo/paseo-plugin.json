@@ -1,0 +1,5 @@
+{
+  "id": "workboard",
+  "name": "작업 보드",
+  "requirements": { "paseo": ">=0.18.2" }
+}

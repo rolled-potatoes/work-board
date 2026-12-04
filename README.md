@@ -1,0 +1,92 @@
+# Workboard
+
+프로젝트를 만들고 카드에 목적·지시·명세·결정·인수조건을 기록한다. 파일과 자료는 경로나 링크로 연결한다. 독립 웹, CLI, MCP, Paseo 사이드바는 한 SQLite DB를 사용한다. 새 작업부터 이 보드를 쓰며 기존 목표는 기존 도구에서 마무리한다.
+
+## 설치와 열기
+
+Python 3.9 이상이 필요하다. 이 저장소의 루트에서 실행한다.
+
+| 명령 | 설치 범위 |
+|---|---|
+| `./install.sh` | Python 표준 라이브러리로 동작하는 CLI, 웹, stdio MCP 설치 또는 갱신 |
+| `./install.sh --paseo` | 기본 보드와 Paseo 실행기·사이드바 설치 또는 갱신 |
+| `./install.sh --verify-only` | 설치된 CLI 확인 |
+| `./install.sh --paseo --verify-only` | 설치된 CLI와 로컬 데몬의 플러그인 등록 경로·실행 상태 확인 |
+
+Paseo 연동에는 실행 중인 로컬 데몬 0.18.2 이상, 신뢰 플러그인 활성화, 사용 가능한 프로바이더, Node.js 22 이상과 npm이 필요하다. 설치기는 사용자 홈의 `~/.local/share/workboard`에 복사하고 `~/.local/bin/workboard` 명령을 연결한다. 명령 검색 경로에 `~/.local/bin`을 포함하거나 이 절대 경로를 쓴다.
+
+```sh
+workboard serve
+```
+
+브라우저에서 [로컬 작업 보드](http://127.0.0.1:8765)를 연다. 포트 변경은 `serve --port 8766`을 사용한다. 이 서버는 루프백에서만 요청을 받는다. Paseo에서는 사이드바 **작업 보드**를 연다.
+
+## 카드의 생명주기
+
+1. 제목으로 프로젝트와 카드를 만든다. 프로젝트에 기존 디렉터리의 절대 경로를 연결하면 에이전트가 그곳에서 작업한다. 비워 두면 첫 에이전트 실행 때 DB 옆의 프로젝트별 전용 폴더가 생긴다.
+2. **기획 맡기기**를 누르면 카드에 연결한 기획 대화를 열고, 다시 누르면 같은 대화를 연다. 그 대화에서 질문에 답하고 합의한 결정을 카드에 저장한다. 직접 본문을 편집해도 된다. **실행 대기로**는 준비 상태만 바꾼다.
+3. 실행할 카드에는 지시와 인수조건을 적는다. 하위 카드가 없으면 직접 수행하거나 개별 위임한다. 분할했다면 같은 단계의 선행 카드를 지정한다. 사람 담당 예약은 선행 검증을 기다리는 하위 카드에도 사용할 수 있다.
+4. 상위 카드에서 **나머지 일괄 위임**을 누르면 그 시점의 명세와 하위 지시·인수조건을 고정한다. 사람 담당과 개별 배정은 유지한다. 독립 하위 카드를 병렬 배정하고, 선행 카드의 검증이 끝나면 다음 카드를 배정한다. 실행 중 본문 편집 내용은 미래의 명시적인 새 실행에 사용한다.
+5. 직접 수행한 사람은 결과·근거·링크를 제출한다. 개별 위임은 사용자가, 일괄 위임한 하위 카드는 해당 오케스트레이터 대화가 검증한다. 반려 사유와 지난 실행 이력은 남는다. 일괄 위임의 반려는 사유를 포함한 새 하위 실행으로 이어진다. 개별 위임·직접 수행은 검토 후 다시 시작한다.
+6. 모든 하위 카드가 검증되면 상위 카드의 **검토**에서 취합한 결과·근거를 읽고 사용자가 전체를 완료하거나 반려한다. 상위 결과를 반려한 뒤 추가 하위 카드를 만들거나 명세를 수정해 재작업할 수 있다.
+
+## 완료 카드와 삭제
+
+웹과 Paseo의 **완료** 열은 기본으로 접혀 있다. **완료 카드 N개 펼치기**를 누르면 카드를 다시 열어볼 수 있다. 상위 카드 상세에서도 완료된 하위 카드를 따로 접고 펼칠 수 있다.
+
+**카드 상세 → 카드 삭제**는 하위 카드와 해당 실행 기록까지, **프로젝트 편집 → 프로젝트 삭제**는 소속 카드와 실행 기록 전체를 삭제한다. 확인 후에는 보드에서 되돌릴 수 없다. 연결한 파일·폴더와 Paseo 대화는 그대로 남으며, 이미 전달된 외부 작업은 해당 대화에서 관리한다.
+
+실행 중인 묶음에서 하위 카드를 삭제하면 이전 상위 실행은 당시 명세와 함께 이력에 남는다. 다른 하위 카드의 담당자와 검증자는 유지된다. 남은 결과가 모두 검증됐으면 상위 카드에서 다시 취합하며, 미배정 작업은 **나머지 일괄 위임**으로 다시 맡길 수 있다. 삭제된 선행 카드와의 연결은 함께 정리된다.
+
+CLI에서는 `workboard task delete CARD`와 `workboard project delete PROJECT`, MCP에서는 `task_delete`와 `project_delete`를 사용한다. 이 명령은 전달한 ID를 즉시 삭제한다.
+
+## CLI와 MCP
+
+성공 결과는 객체 또는 배열 하나다. 업무 오류는 `{"error":{"code":"…","message":"…"}}`와 종료 상태 1을 반환한다. ID는 제목·위치에 독립적인 UUID다. 아래의 `PROJECT`, `CARD`, `RUN`에는 앞 명령의 JSON에서 받은 ID를 넣는다.
+
+```sh
+workboard project create "독서 기록"
+workboard project create "웹 개편" --cwd /absolute/path/to/repo
+workboard task create PROJECT "소개문" --instruction "소개 한 문단 작성" --acceptance "대상 독자와 목적을 밝힌다"
+workboard task ready CARD
+workboard run start CARD manual
+workboard run submit RUN "소개문을 작성했다" "대상과 목적이 들어간 두 문장을 확인했다" --result-links /path/to/intro.md
+workboard run review RUN accept "소개문과 조건을 대조했다"
+workboard task show CARD
+```
+
+`task create PROJECT 제목 --parent-id CARD`로 분할하고 `task depend CHILD PREDECESSOR`로 선행을 지정한다. 모든 선행을 지울 때는 `task depend CHILD`를 쓴다. `run start CARD plan|delegate|batch`로 명시적으로 실행한다. 연동 클라이언트는 `--request-id`에 같은 요청의 고유 키를 재사용하고, 편집·실행에서 `--expected-revision`을 보내 충돌을 확인할 수 있다. `run show RUN`에 당시 명세와 실제 대화 주소·결과·전달 오류가 표시된다. 전체 명령은 `workboard --help`와 각 하위 명령의 도움말에서 확인한다.
+
+MCP 클라이언트에 stdio 서버를 등록할 때 실행 파일은 설치한 명령의 **실제 절대 경로**, 인자는 `["mcp"]`로 지정한다. 클라이언트 설정 형식에 맞춰 아래 예시의 경로를 바꾼다.
+
+```json
+{"mcpServers":{"workboard":{"command":"/Users/yourname/.local/bin/workboard","args":["mcp"]}}}
+```
+
+도구 이름은 `project_create`, `task_edit`, `run_review` 등이다. `tools/list`에서 도구와 인자 스키마를 조회한다. 기획용 MCP는 해당 카드와 하위 카드에 묶인다. 실행기와 웹 요청은 카드 본문을 셸 명령으로 실행하지 않는다.
+
+## 저장·복구와 실행기
+
+기본 DB는 `~/.local/state/workboard/board.db`다. `XDG_STATE_HOME` 또는 `WORKBOARD_DB`로 위치를 선택할 수 있다. 격리된 테스트는 새 임시 디렉터리에 `WORKBOARD_DB`를 설정한 뒤 모든 진입점에 같은 환경을 전달한다. 기획 대화와 수행 대화에도 같은 DB와 실행 ID를 전달한다. 기획용 MCP의 읽기·저장은 프로바이더 설정에 따라 대화에서 도구 승인을 요청할 수 있다. 수행·검증 결과는 최종 JSON에서 워커가 회수한다. 실행 경로를 생략한 경우 전용 폴더는 `<DB>.workspaces/<프로젝트 ID>/`다.
+
+실행 요청과 전달할 작업은 한 트랜잭션에 기록된다. DB별 백그라운드 워커가 생성 영수증·메시지 ID로 전달을 재시도한다. 담당자의 실제 에이전트 ID와 실행 메타데이터를 대조하고, 결과의 실행 ID와 인수조건 검토를 확인한다. 웹 창이나 서버를 닫아도 워커와 Paseo 대화가 이어진다. 재부팅·강제 종료 뒤에는 보드 조회 때 대기열이 복구된다. 명시적으로 재개하려면 `workboard worker`, `workboard serve` 또는 `workboard run resume RUN`으로 같은 전달을 이어간다. 권한 요청은 담당 대화에서 확인한다. 전달 오류는 카드 실행 기록과 `run show`에서 본다. 워커 자체 오류 로그는 `<DB>.worker.log`다.
+
+기본 프로바이더는 `codex`로 데몬에서 선택 가능한 기본 모델을 조회한다. `WORKBOARD_PROVIDER=provider/model`을 지정할 수 있다. 실행기는 명시적 배정 시 고정한다. 다른 실행기는 `WORKBOARD_EXECUTOR`에 로컬 실행 파일의 절대 경로를 준다. 워커는 표준 입력 JSON으로 `op`(create, notify, observe, lookup), `run_id`, `subject_id`, `message_id`, `agent_id`, `mode`, `cwd`, `prompt` 등을 전달한다. 같은 ID의 생성과 전송은 재시도 가능해야 한다. 응답 JSON은 실제 확인한 `run_id`, `agent_id`, 생성·재연결 조회 시 `chat_url`을 포함한다. 관찰 시 `status`와 완료된 `output`을 반환한다. 담당자 출력은 `{run_id,result,evidence,links}`, 검증자 출력은 `{run_id,decision,note}`다. 사용자 소유의 한 머신에서 신뢰하는 실행기를 사용한다.
+
+## 개발 검증
+
+```sh
+python3 -m unittest discover -s tests -v
+node --test tests/*.test.mjs
+npm ci --prefix paseo --legacy-peer-deps --ignore-scripts
+npm run --prefix paseo typecheck
+```
+
+설치본의 삭제 확인·취소와 완료 카드 접기는 Playwright와 Chromium을 사용할 수 있는 환경에서 `node tests/cleanup.browser.mjs`로 검증한다. 모듈 경로는 `WORKBOARD_PLAYWRIGHT`, 브라우저 채널은 `WORKBOARD_BROWSER_CHANNEL`로 지정할 수 있다. 검증 스크립트는 임시 DB와 웹 서버를 만들어 데스크톱·모바일 화면을 확인한다.
+
+실제 등록 RPC 검사는 별도 포트와 홈의 임시 로컬 Paseo 데몬에서 수행한다. 임시 데몬과 호출 셸에 같은 `WORKBOARD_DB`를 지정하고 설치된 플러그인을 등록한다. 해당 DB에서 CLI로 빈 프로젝트를 만든 뒤 아래 명령에 그 ID를 전달한다. 스크립트는 RPC로 같은 ID를 읽은 뒤에만 테스트 카드를 생성한다.
+
+```sh
+npm ci --prefix runner --ignore-scripts
+node tests/live_rpc.mjs "$TEST_DAEMON_HOME" "$TEST_PROJECT_ID"
+```

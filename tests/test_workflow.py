@@ -1,0 +1,367 @@
+import concurrent.futures
+import json
+import os
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from board import worker
+from board.api import invoke
+from board.db import BoardError, Store
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name).resolve() / "fixture.db"
+        self.store = Store(self.path)
+        self.addCleanup(self.store.db.close)
+        self.pid = self.call("project.create", title="문서 작업")["id"]
+
+    def call(self, name, actor=None, **args):
+        return invoke(self.store, name, args, actor=actor, wake=False)
+
+    def task(self, title, parent=None):
+        args = {"project_id": self.pid, "title": title, "instruction": title + " 수행", "acceptance": title + " 확인"}
+        if parent:
+            args["parent_id"] = parent
+        return self.call("task.create", **args)["id"]
+
+    def start(self, task, mode, **args):
+        return self.call("run.start", task_id=task, mode=mode, **args)
+
+    def submit(self, run, **fields):
+        args = {"id": run["id"], "result": "산출물", "evidence": "실측 7건 일치", "result_links": ["proof.md"], **fields}
+        return self.call("run.submit", actor=run["id"] if run["mode"] == "delegate" else None, **args)
+
+    def verify(self, run, decision="accept", note="자료를 직접 확인"):
+        return self.call("run.review", actor=run["batch_id"], id=run["id"], decision=decision, note=note)
+
+    def test_delete_subtree_checks_revision_and_releases_surviving_dependencies(self):
+        parent = self.task("삭제할 묶음")
+        child = self.task("하위", parent)
+        survivor = self.task("후속")
+        self.call("task.depend", id=survivor, after=[parent])
+        self.call("task.edit", id=parent, title="최신 제목")
+        run = self.start(child, "manual", request_id="subtask")
+        self.submit(run)
+        self.verify(run)
+        self.assertEqual(self.store.task(parent)["status"], "review")
+        with self.assertRaises(BoardError) as stale:
+            self.call("task.delete", id=parent, expected_revision=1)
+        self.assertEqual(stale.exception.code, "stale_revision")
+        self.assertEqual(self.store.task(survivor)["after"], [parent])
+        self.assertEqual(self.call("task.delete", id=parent, expected_revision=2),
+                         {"id": parent, "deleted_cards": 2})
+        self.assertEqual([t["id"] for t in self.store.tasks(self.pid)], [survivor])
+        self.assertEqual(self.store.task(survivor)["after"], [])
+        self.assertEqual(self.store.task(survivor)["revision"], 3)
+        self.assertIsNone(self.store.one("SELECT 1 FROM requests WHERE key='subtask'"))
+        self.assertFalse(self.store.rows("PRAGMA foreign_key_check"))
+
+    def test_delete_in_batch_preserves_sibling_and_does_not_launch_blocked_successor(self):
+        parent = self.task("상위")
+        a, b, c = (self.task(title, parent) for title in ("A", "B", "C"))
+        self.call("task.depend", id=b, after=[a])
+        batch = self.start(parent, "batch")
+        a_run = self.store.active(a)
+        a_job = next(job for job in worker.due_jobs(self.store) if job["run_id"] == a_run["id"])
+        c_run = self.store.active(c)
+        self.call("task.delete", id=a)
+        with patch.object(worker, "exchange") as exchange:
+            worker.deliver(self.path, a_job)
+            exchange.assert_not_called()
+        historic = self.store.run(batch["id"])
+        self.assertEqual(historic["state"], "scope_changed")
+        self.assertEqual(historic["snapshot"], batch["snapshot"])
+        self.assertIsNone(self.store.active(parent))
+        self.assertEqual(self.store.active(c)["id"], c_run["id"])
+        self.assertFalse(self.store.history(b))
+        self.assertEqual(self.store.task(b)["after"], [])
+        self.submit(c_run)
+        self.verify(c_run)
+        self.assertFalse(self.store.history(b))
+        next_batch = self.start(parent, "batch")
+        self.assertEqual(self.store.active(b)["batch_id"], next_batch["id"])
+        self.assertEqual(self.store.history(c)[0]["batch_id"], batch["id"])
+        self.assertEqual(self.call("project.delete", id=self.pid)["deleted_cards"], 3)
+        self.assertFalse(self.store.rows("PRAGMA foreign_key_check"))
+
+    def test_delete_last_child_and_rebuild_parent_review(self):
+        parent = self.task("묶음")
+        a, b = self.task("남는 결과", parent), self.task("삭제할 결과", parent)
+        for child in (a, b):
+            run = self.start(child, "manual")
+            self.submit(run)
+            self.verify(run)
+        initial = self.store.active(parent)
+        self.call("task.delete", id=b)
+        revised = self.store.active(parent)
+        self.assertEqual(self.store.run(initial["id"])["state"], "scope_changed")
+        self.assertNotEqual(revised["id"], initial["id"])
+        self.assertEqual(revised["state"], "review")
+        self.assertNotIn("삭제할 결과", revised["result"])
+        self.assertIn("남는 결과", revised["result"])
+        self.call("task.delete", id=a)
+        self.assertIsNone(self.store.active(parent))
+        self.assertEqual(self.store.task(parent)["status"], "todo")
+        self.assertEqual(self.start(parent, "manual")["task_id"], parent)
+
+    def test_redelegation_after_deletion_validates_rejected_sibling_again(self):
+        parent = self.task("처리할 묶음")
+        removed, retained = (self.task(title, parent) for title in ("정리", "수정"))
+        self.start(parent, "batch")
+        run = self.store.active(retained)
+        self.call("task.delete", id=removed)
+        self.submit(run)
+        self.verify(run, "reject", "근거를 보완")
+        self.call("task.edit", id=retained, instruction="")
+        with self.assertRaisesRegex(BoardError, "지시와 인수조건"):
+            self.start(parent, "batch")
+        self.assertIsNone(self.store.active(parent))
+        self.call("task.edit", id=retained, instruction="보완한 근거 제출")
+        next_batch = self.start(parent, "batch")
+        replacement = self.store.active(retained)
+        self.assertEqual(replacement["batch_id"], next_batch["id"])
+        self.assertEqual(replacement["snapshot"]["rework"]["review_note"], "근거를 보완")
+
+    def test_project_deletion_discards_delayed_receipt_and_preserves_linked_file(self):
+        marker = self.path.parent / "자료.txt"
+        marker.write_text("파일 원본")
+        self.call("project.edit", id=self.pid, cwd=str(self.path.parent))
+        other = self.call("project.create", title="보존할 프로젝트")
+        held = self.call("task.create", project_id=other["id"], title="유지")
+        task = self.task("실행 중")
+        self.call("task.edit", id=task, links=[str(marker)])
+        with patch.dict(os.environ, {"WORKBOARD_EXECUTOR": "/fixture"}):
+            run = self.start(task, "delegate", request_id="delete-race")
+        job, = worker.due_jobs(self.store)
+        for op in ("task.delete", "project.delete"):
+            with self.assertRaises(BoardError) as refused:
+                self.call(op, actor=run["id"], id=task if op == "task.delete" else self.pid)
+            self.assertEqual(refused.exception.code, "forbidden")
+
+        def delete_during_delivery(executor, request):
+            self.assertEqual(request["run_id"], run["id"])
+            self.assertIsNotNone(self.store.one("SELECT 1 FROM deliveries WHERE job_id=?", job["id"]))
+            self.assertEqual(self.call("project.delete", id=self.pid), {"id": self.pid, "deleted_cards": 1})
+            return {"run_id": run["id"], "agent_id": run["id"], "chat_url": "fixture://delayed"}
+
+        with patch.object(worker, "exchange", side_effect=delete_during_delivery) as exchange:
+            worker.deliver(self.path, job)
+            worker.deliver(self.path, job)
+            self.assertEqual(exchange.call_count, 1)
+        self.assertEqual(marker.read_text(), "파일 원본")
+        self.assertEqual(self.call("project.list"), [other])
+        self.assertEqual(self.store.tasks(other["id"]), [held])
+        for table in ("deliveries", "jobs", "requests", "runs", "dependencies"):
+            self.assertFalse(self.store.rows(f"SELECT * FROM {table}"))
+        self.assertFalse(self.store.rows("PRAGMA foreign_key_check"))
+
+    def test_no_paseo_manual_title_only_and_rework(self):
+        self.assertIsNone(self.store.project(self.pid)["cwd"])
+        card = self.call("task.create", project_id=self.pid, title="메모")
+        with self.assertRaisesRegex(BoardError, "지시와 인수조건"):
+            self.start(card["id"], "manual")
+        self.call("task.edit", id=card["id"], expected_revision=1, instruction="기록", acceptance="한 문단")
+        with self.assertRaisesRegex(BoardError, "다시 저장"):
+            self.call("task.edit", id=card["id"], expected_revision=1, title="오래된 내용")
+        self.call("task.ready", id=card["id"])
+        self.assertFalse(self.store.history(card["id"]))
+        run = self.start(card["id"], "manual", request_id="initial")
+        self.submit(run)
+        self.verify(run, "reject", "출처 누락")
+        self.call("task.edit", id=card["id"], spec="출처 링크 포함")
+        revised = self.start(card["id"], "manual", request_id="rework")
+        self.assertNotEqual(run["id"], revised["id"])
+        self.assertEqual(revised["snapshot"]["rework"]["review_note"], "출처 누락")
+        self.assertEqual(run["snapshot"]["task"]["spec"], "")
+        self.assertEqual(revised["snapshot"]["task"]["revision"], 3)
+        self.assertEqual(self.start(card["id"], "manual", request_id="initial")["id"], run["id"])
+        self.submit(revised)
+        self.verify(revised)
+        self.assertEqual(self.store.task(card["id"])["status"], "done")
+        self.assertFalse(worker.pending(self.store))
+
+    def test_plan_scope_and_frozen_project_and_parent_revisions(self):
+        root = self.task("기획")
+        plan = self.start(root, "plan")
+        self.assertNotEqual(plan["snapshot"]["cwd"], str(Path.cwd()))
+        self.assertEqual(plan["snapshot"]["cwd"], str(self.path.parent / "fixture.db.workspaces" / self.pid))
+        self.call("task.edit", actor=plan["id"], id=root, spec="합의한 범위", decisions="대상과 이유")
+        child = self.call("task.create", actor=plan["id"], title="하위", parent_id=root, project_id=self.pid,
+                          instruction="검사", acceptance="확인")["id"]
+        self.assertEqual(self.start(root, "plan")["id"], plan["id"])
+        self.assertEqual(len(self.store.history(root)), 1)
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("run.start", actor=plan["id"], task_id=child, mode="manual")
+        other = self.task("다른 카드")
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("task.edit", actor=plan["id"], id=other, spec="변경")
+        self.call("project.edit", id=self.pid, cwd=str(self.path.parent))
+        run = self.start(child, "delegate")
+        self.call("task.edit", id=root, spec="다음 범위")
+        self.assertEqual(run["snapshot"]["parent"]["spec"], "합의한 범위")
+        self.assertEqual(run["snapshot"]["parent"]["revision"], 2)
+        self.assertEqual(run["snapshot"]["cwd"], str(self.path.parent))
+        with self.assertRaisesRegex(BoardError, "배정받은 담당자"):
+            self.call("run.submit", id=run["id"], result="사칭", evidence="근거")
+
+    def test_mixed_batch_rejection_frozen_instructions_and_final_ownership(self):
+        root = self.task("상위")
+        a,b,c,h,reserved = [self.task(k, root) for k in ("A","B","C","H","대기 중 사람")]
+        self.call("task.depend", id=b, after=[a])
+        self.call("task.depend", id=reserved, after=[a])
+        self.call("task.assign", id=reserved, owner="human")
+        human = self.start(h, "manual")
+        batch = self.start(root, "batch")
+        arun, crun = self.store.active(a), self.store.active(c)
+        self.assertTrue(arun and crun)
+        self.assertIsNone(self.store.active(b))
+        self.assertEqual(self.store.active(h)["id"], human["id"])
+        self.assertIsNone(self.store.active(reserved))
+        with self.assertRaisesRegex(BoardError, "선행"):
+            self.start(reserved, "manual")
+        self.call("task.edit", id=b, instruction="다음 실행에서 쓸 지시")
+        self.submit(arun)
+        self.assertIsNone(self.store.active(b))
+        with self.assertRaisesRegex(BoardError, "맡긴 주체"):
+            self.call("run.review", id=arun["id"], decision="accept", note="사람의 판단")
+        self.verify(arun, "reject", "계산을 다시 확인")
+        a2 = self.store.active(a)
+        self.assertEqual(a2["snapshot"]["rework"]["id"], arun["id"])
+        self.assertIsNone(self.store.active(b))
+        self.submit(a2)
+        self.verify(a2)
+        brun = self.store.active(b)
+        self.assertEqual(brun["snapshot"]["task"]["instruction"], "B 수행")
+        self.assertEqual(brun["snapshot"]["predecessors"][0]["id"], a2["id"])
+        self.assertIsNone(self.store.active(reserved))
+        reserved_run = self.start(reserved, "manual")
+        for run in (brun, crun, human, reserved_run):
+            self.submit(run)
+            self.verify(run)
+        parent = self.store.run(batch["id"])
+        self.assertEqual(parent["state"], "review")
+        self.assertIn(brun["id"], parent["evidence"])
+        self.assertEqual(parent["links"], ["proof.md"])
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("run.review", actor=batch["id"], id=batch["id"], decision="accept", note="스스로 완료")
+        self.verify(parent)
+        self.assertEqual(self.store.task(root)["status"], "done")
+
+    def test_parent_handoff_keeps_existing_human_child_and_execution(self):
+        parent = self.task("개인 기획")
+        hand = self.task("사람", parent)
+        rest = self.task("남은 작업", parent)
+        original = self.start(parent, "manual")
+        assigned = self.start(hand, "manual")
+        batch = self.start(parent, "batch")
+        self.assertEqual(self.store.run(original["id"])["state"], "handed_off")
+        self.assertEqual(batch["snapshot"]["handoff_from"], original["id"])
+        self.assertEqual(self.store.active(hand)["id"], assigned["id"])
+        self.assertEqual(self.store.active(rest)["batch_id"], batch["id"])
+
+    def test_rejected_individual_not_taken_by_batch_and_manual_rollup(self):
+        root = self.task("독립 검토")
+        child = self.task("개별", root)
+        individual = self.start(child, "delegate")
+        self.submit(individual)
+        self.verify(individual, "reject", "보완")
+        batch = self.start(root, "batch")
+        self.assertIsNone(self.store.active(child))
+        followup = self.start(child, "delegate")
+        self.assertIsNone(followup["batch_id"])
+        self.submit(followup)
+        self.verify(followup)
+        self.assertEqual(self.store.run(batch["id"])["state"], "review")
+        root2 = self.task("사람의 취합")
+        direct = self.start(self.task("직접", root2), "manual")
+        self.submit(direct)
+        self.verify(direct)
+        aggregate = self.store.active(root2)
+        self.assertEqual((aggregate["mode"],aggregate["state"]), ("aggregate","review"))
+
+    def test_dependencies_require_same_level_no_cycles_and_verified_root(self):
+        x,y,z = [self.task(k) for k in ("x","y","z")]
+        self.call("task.depend", id=z, after=[y])
+        self.call("task.depend", id=y, after=[x])
+        with self.assertRaisesRegex(BoardError, "순환"):
+            self.call("task.depend", id=x, after=[z])
+        child = self.task("child", z)
+        with self.assertRaisesRegex(BoardError, "같은 단계"):
+            self.call("task.depend", id=child, after=[x])
+        with self.assertRaisesRegex(BoardError, "선행"):
+            self.start(child,"manual")
+        self.call("task.depend", id=z, after=[])
+        self.start(child,"manual")
+
+    def test_concurrent_clicks_and_retry_after_commit_share_one_run(self):
+        task = self.task("경쟁")
+        barrier = threading.Barrier(6)
+        def launch(i):
+            with Store(self.path) as store:
+                barrier.wait(timeout=8)
+                return invoke(store, "run.start", {"task_id":task, "mode":"delegate", "request_id":str(i%3)},
+                              wake=False)["id"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            ids = list(pool.map(launch, range(6)))
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(len(self.store.rows("SELECT id FROM jobs WHERE kind='launch'")), 1)
+        run = self.store.run(ids[0])
+        self.submit(run)
+        self.verify(run,"reject","재수행")
+        self.assertEqual(self.start(task,"delegate",request_id="0")["id"],run["id"])
+        with self.assertRaisesRegex(BoardError, "다른 요청"):
+            self.start(task, "manual", request_id="0")
+
+    def test_coordinator_receipt_settles_after_external_mcp_review(self):
+        root = self.task("상위")
+        children = [self.task(k, root) for k in ("A","C")]
+        batch = self.start(root,"batch")
+        self.store.db.execute("UPDATE runs SET agent_id=id WHERE id=?", (batch["id"],))
+        runs = [self.store.active(c) for c in children]
+        for run in runs:
+            self.submit(run)
+        in_flight = self.store.one("SELECT * FROM jobs WHERE kind='verify' AND run_id=?", runs[0]["id"])
+        in_flight["phase"]="observe"
+        self.verify(runs[0], note="MCP에서 검증한 근거")
+        with self.store.transaction():
+            state = worker.apply_reply(self.store, in_flight, {"status":"idle","output":{
+                "run_id":runs[0]["id"],"decision":"reject","note":"늦게 도착한 다른 문구"}})
+        self.assertEqual(state, "done")
+        self.assertEqual(self.store.run(runs[0]["id"])["review_note"],"MCP에서 검증한 근거")
+        self.assertEqual([j["run_id"] for j in worker.due_jobs(self.store) if j["kind"]=="verify"],[runs[1]["id"]])
+
+    def test_lost_create_response_replays_identical_envelope_and_checks_binding(self):
+        with patch.dict(os.environ, WORKBOARD_EXECUTOR=str(Path(__file__).with_name("executor_fixture.py"))):
+            plan = self.start(self.task("기획 복구"), "plan")
+        job = self.store.one("SELECT * FROM jobs WHERE run_id=?", plan["id"])
+        Path(str(self.path)+".drop").touch()
+        worker.deliver(self.path, job)
+        self.assertIsNone(self.store.run(plan["id"])["agent_id"])
+        self.assertIn("response lost", self.store.run(plan["id"])["deliveries"][0]["error"])
+        self.call("task.edit",id=plan["task_id"],spec="수정된 초안")
+        # Simulate a process upgrade between the daemon commit and local acknowledgment.
+        with patch.object(worker, "launch_prompt", return_value="새 버전의 프롬프트"):
+            worker.deliver(self.path, job)
+        linked = self.store.run(plan["id"])
+        self.assertEqual(linked["agent_id"],plan["id"])
+        actual = json.loads(Path(str(self.path)+".executor").read_text())
+        self.assertEqual(len(actual["agents"]),1)
+        self.assertEqual(len(actual["messages"]),1)
+        self.assertTrue(Path(plan["snapshot"]["cwd"]).is_dir())
+        same = self.start(plan["task_id"],"plan")
+        self.assertEqual(same["id"],plan["id"])
+        check = self.store.one("SELECT * FROM jobs WHERE kind='reconnect'")
+        Path(str(self.path)+".wrong-id").touch()
+        worker.deliver(self.path,check)
+        self.assertIn("실행 ID 연결",self.store.run(plan["id"])["deliveries"][-1]["error"])
+        Path(str(self.path)+".wrong-id").unlink()
+        worker.deliver(self.path,check)
+        self.assertEqual(self.store.run(plan["id"])["deliveries"][-1]["phase"],"done")
