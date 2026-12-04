@@ -39,13 +39,9 @@
           <h2 id="project-heading">프로젝트 만들기</h2>
           <button type="button" data-close>닫기</button>
         </div>
-        <label>프로젝트 이름<input name="title" required autofocus /></label
-        ><label
-          >실행 경로 (선택)<input name="cwd" placeholder="/절대/경로"
-        /></label>
-        <p class="hint">
-          비워 두면 에이전트가 이 프로젝트의 전용 폴더에서 작업합니다.
-        </p>
+        <label>프로젝트 이름<input name="title" required autofocus /></label>
+        <fieldset><legend>프로젝트 폴더</legend><div id="project-folder"></div></fieldset>
+        <fieldset><legend>작업 폴더</legend><div id="work-folders"></div></fieldset>
         <div class="actions">
           <button class="primary">프로젝트 저장</button>
           <button type="button" id="archive-project" hidden>프로젝트 보관</button>

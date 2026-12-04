@@ -13,7 +13,7 @@ DESCRIPTIONS = {
     "project.restore": "Restore the project and resume pending deliveries.",
     "project.create": "Create a project in an existing absolute directory.",
     "project.delete": "Delete the project, its cards and board execution history.",
-    "project.edit": "Edit project name or execution directory for future runs.",
+    "project.edit": "Edit project name, project directory or work directories for future runs.",
     "task.list": "Read the project's board.", "task.show": "Read card, children, revision and run history.",
     "task.create": "Create a card or split a card using parent_id.",
     "task.delete": "Delete the card, its children and their board execution history.",

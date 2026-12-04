@@ -10,6 +10,8 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   card,
   detail,
+  pickFolder,
+  folderResult,
   project,
   rpc,
   run,
@@ -77,6 +79,28 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     ),
     [title, setTitle] = useState(""),
     [cwd, setCwd] = useState("");
+  const [workPaths, setWorkPaths] = useState<string[]>([]);
+  const beginSelection = useRpc(pickFolder);
+  const readSelection = useRpc(folderResult);
+  const selectionVersion = useRef(0);
+  useEffect(() => () => { selectionVersion.current++; }, []);
+  async function openPicker(kind: "project" | "work", path: string) {
+    const version = ++selectionVersion.current;
+    await act(async () => {
+      const id = await beginSelection({ kind, path });
+      while (version === selectionVersion.current) {
+        const paths = await readSelection({ id });
+        if (version !== selectionVersion.current) return;
+        if (paths) {
+          if (!paths.length) return;
+          if (kind === "project") setCwd(paths[0]);
+          else setWorkPaths((old) => [...new Set([...old, ...paths])]);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }, "");
+  }
   const [newCard, setNewCard] = useState(false),
     [newTitle, setNewTitle] = useState("");
   const [expandedRun, setExpandedRun] = useState("");
@@ -187,6 +211,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     }
   }
   function choose(id: string) {
+    selectionVersion.current++;
     waiting.current = "";
     selected.current = "";
     setTid(id);
@@ -314,7 +339,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       const p = project.parse(
         await call({
           op: editing ? "project.edit" : "project.create",
-          args: editing ? { id: pid, title, cwd } : { title, cwd },
+          args: { ...(editing ? { id: pid } : {}), title, cwd, work_paths: workPaths },
         }),
       );
       setPid(p.id);
@@ -417,6 +442,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         })}
         {!archived && button("프로젝트 만들기", () => {
           setConfirmDelete("");
+          setWorkPaths([]);
           setProjectForm("create");
           setTitle("");
           setCwd("");
@@ -424,6 +450,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         {chosenProject &&
           button("프로젝트 편집", () => {
             setConfirmDelete("");
+            setWorkPaths(chosenProject.work_paths);
             setProjectForm("edit");
             setTitle(chosenProject.title);
             setCwd(chosenProject.cwd || "");
@@ -432,7 +459,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {projectForm && (
         <View style={box}>
           {field("프로젝트 이름", title, setTitle)}
-          {field("실행 경로 (선택)", cwd, setCwd)}
+          {line("프로젝트 폴더 · " + (cwd || "전용 폴더 자동 생성"))}
+          {button("프로젝트 폴더 선택", () => openPicker("project", cwd))}
+          {!!cwd && button("선택 해제", () => setCwd(""))}
+          {workPaths.map((path) => <View key={path} style={row}>
+            {line(path)}
+            {button("제거", () => setWorkPaths(workPaths.filter((p) => p !== path)))}
+          </View>)}
+          {button("작업 폴더 추가", () => openPicker("work", workPaths[workPaths.length - 1] || cwd))}
           <View style={row}>
             {button("프로젝트 저장", saveProject)}
             {projectForm === "edit" && chosenProject && button(archived ? "프로젝트 복원" : "프로젝트 보관", () =>
@@ -458,7 +492,8 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             })}
         </View>
       )}
-      {chosenProject && line(chosenProject.cwd || "전용 작업 폴더")}
+      {chosenProject && line("프로젝트 폴더 · " + (chosenProject.cwd || "전용 작업 폴더"))}
+      {chosenProject?.work_paths.map((path) => <View key={path}>{line("작업 폴더 · " + path)}</View>)}
       {Boolean(error || msg) && line(error || msg)}
       {tid && (
         <View style={row}>

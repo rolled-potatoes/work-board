@@ -43,10 +43,21 @@ export const stages = {
   review: "검토",
   done: "완료",
 };
+export const pickFolder = defineRpc({
+  name: "folder.pick",
+  input: z.object({ kind: z.enum(["project", "work"]), path: z.string() }),
+  output: z.string(),
+});
+export const folderResult = defineRpc({
+  name: "folder.result",
+  input: z.object({ id: z.string() }),
+  output: z.array(z.string()).nullable(),
+});
 export const project = z.object({
   id: z.string(),
   title: z.string(),
   cwd: z.string().nullable(),
+  work_paths: z.array(z.string()),
 });
 export const card = z.object({
   id: z.string(),

@@ -2,16 +2,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const { chromium } = await import(
   process.env.WORKBOARD_PLAYWRIGHT || "playwright"
 );
-const bin = join(homedir(), ".local/bin/workboard");
-const dir = await mkdtemp(join(tmpdir(), "workboard-browser-"));
+const bin = new URL("../workboard", import.meta.url).pathname;
+const dir = await realpath(await mkdtemp(join(tmpdir(), "workboard-browser-")));
 const env = { ...process.env, WORKBOARD_DB: join(dir, "ui.db") };
 delete env.WORKBOARD_RUN_ID;
 function cli(...args) {
@@ -60,6 +60,31 @@ async function exercise(page, url, layout, sentinel) {
   await page.goto(url);
   await page.locator("#project").selectOption(project.id);
   await page.getByRole("heading", { name: project.title }).waitFor();
+  cli("project", "edit", project.id, "--cwd", dir);
+  await page.reload();
+  await button("프로젝트 편집").click();
+  const selections = [
+    { kind: "project", paths: [join(dir, "specs")] },
+    { kind: "work", paths: ["server", "site"].map((name) => join(dir, name)) },
+    { kind: "work", paths: [] },
+  ];
+  await page.route("**/api", async (route) => {
+    const req = route.request().postDataJSON();
+    if (req.op !== "folder.pick") return route.continue();
+    const next = selections.shift();
+    assert.equal(next.kind, req.args.kind);
+    await route.fulfill({ json: next.paths });
+  });
+  await button("프로젝트 폴더 선택").click();
+  await page.locator("#project-folder").getByText(join(dir, "specs"), { exact: true }).waitFor();
+  await button("작업 폴더 추가").click();
+  await page.locator("#work-folders").getByText(join(dir, "site"), { exact: true }).waitFor();
+  await button("작업 폴더 추가").click();
+  await button("프로젝트 저장").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  const saved = cli("project", "show", project.id);
+  assert.equal(saved.cwd, join(dir, "specs"));
+  assert.deepEqual(saved.work_paths, ["server", "site"].map((name) => join(dir, name)));
   const completedColumn = page.locator(".column").last();
   assert.equal(await completedColumn.locator(".card").count(), 0);
   await button("완료 카드 1개 펼치기").click();
@@ -112,12 +137,13 @@ async function exercise(page, url, layout, sentinel) {
   );
   assert.deepEqual(errors, []);
   console.log(
-    layout + " · 완료 묶음 펼침·접힘, 카드·프로젝트 삭제 확인·취소 통과",
+    layout + " · 프로젝트·작업 폴더 선택과 저장, 완료 묶음 펼침·접힘, 카드·프로젝트 삭제 확인·취소 통과",
   );
 }
 
 let server, browser;
 try {
+  for (const name of ["server", "site", "specs"]) await mkdir(join(dir, name));
   const sentinel = cli("project", "create", "보존할 프로젝트");
   server = spawn(bin, ["serve", "--port", "0"], {
     env,

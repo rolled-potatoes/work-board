@@ -54,8 +54,12 @@ def wake_worker(s):
         os.close(fd)
 
 
+FOLDER_INSTRUCTION = ("cwd는 프로젝트 지침·스킬·스펙을 확인할 시작 폴더입니다. "
+                      "project.work_paths에 등록된 작업 폴더 중 카드의 결과에 필요한 곳을 모두 사용하세요.\n")
+
+
 def launch_prompt(run):
-    snap = dump(run["snapshot"])
+    snap = FOLDER_INSTRUCTION + dump(run["snapshot"])
     if run["mode"] == "plan":
         return (f"Workboard 카드 전용 기획 대화입니다. 카드 {run['task_id']}, 실행 {run['id']}. "
                 "로컬에 ~/.agents/references/planning/role.md가 있으면 그 기획 원칙도 활용하세요. "
@@ -76,7 +80,7 @@ def review_prompt(run):
             "자신이 맡긴 이 실행만 검증하며 전체 완료는 사용자에게 남깁니다. "
             "워커가 최종 JSON의 판정을 자동 기록합니다. MCP run_review 또는 CLI run review를 추가 호출하지 마세요. "
             "최종 응답은 run_id(하위 실행 ID), decision(accept 또는 reject), note(검증 근거 또는 반려 사유)의 JSON입니다.\n"
-            + dump({k: run[k] for k in ("id", "snapshot", "result", "evidence", "links")}))
+            + FOLDER_INSTRUCTION + dump({k: run[k] for k in ("id", "snapshot", "result", "evidence", "links")}))
 
 
 def request_for(s, job):
@@ -93,7 +97,8 @@ def request_for(s, job):
     return {"op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": job["id"],
             "mode": target["mode"], "use_mcp": target["mode"] == "plan", "agent_id": target["agent_id"] or target["id"],
             "title": f"{snap['task']['title']} · " + {"batch": "일괄 검증", "plan": "기획", "delegate": "실행"}[target["mode"]],
-            "cwd": snap["cwd"], "provider": target["provider"], "prompt": prompt,
+            "cwd": snap["cwd"], "work_paths": snap["project"].get("work_paths", []),
+            "provider": target["provider"], "prompt": prompt,
             "command": str(COMMAND), "db": str(s.path)}
 
 

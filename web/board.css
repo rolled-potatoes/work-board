@@ -379,3 +379,7 @@ button.danger {
     color: #ffaca2;
   }
 }
+
+#project-path { white-space: pre-line; overflow-wrap: anywhere; }
+#project-folder, #work-folders { overflow-wrap: anywhere; }
+#work-folders > div { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }

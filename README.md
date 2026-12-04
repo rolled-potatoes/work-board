@@ -48,7 +48,7 @@ CLI에서는 `workboard task delete CARD`와 `workboard project delete PROJECT`,
 
 ```sh
 workboard project create "독서 기록"
-workboard project create "웹 개편" --cwd /absolute/path/to/repo
+workboard project create "웹 개편" --cwd /absolute/path/to/project --work-paths /repos/server /repos/site
 workboard task create PROJECT "소개문" --instruction "소개 한 문단 작성" --acceptance "대상 독자와 목적을 밝힌다"
 workboard task ready CARD
 workboard run start CARD manual
@@ -69,7 +69,7 @@ MCP 클라이언트에 stdio 서버를 등록할 때 실행 파일은 설치한 
 
 ## 저장·복구와 실행기
 
-기본 DB는 `~/.local/state/workboard/board.db`다. `XDG_STATE_HOME` 또는 `WORKBOARD_DB`로 위치를 선택할 수 있다. 격리된 테스트는 새 임시 디렉터리에 `WORKBOARD_DB`를 설정한 뒤 모든 진입점에 같은 환경을 전달한다. 기획 대화와 수행 대화에도 같은 DB와 실행 ID를 전달한다. 기획용 MCP의 읽기·저장은 프로바이더 설정에 따라 대화에서 도구 승인을 요청할 수 있다. 수행·검증 결과는 최종 JSON에서 워커가 회수한다. 실행 경로를 생략한 경우 전용 폴더는 `<DB>.workspaces/<프로젝트 ID>/`다.
+기본 DB는 `~/.local/state/workboard/board.db`다. `XDG_STATE_HOME` 또는 `WORKBOARD_DB`로 위치를 선택할 수 있다. 격리된 테스트는 새 임시 디렉터리에 `WORKBOARD_DB`를 설정한 뒤 모든 진입점에 같은 환경을 전달한다. 기획 대화와 수행 대화에도 같은 DB와 실행 ID를 전달한다. 기획용 MCP의 읽기·저장은 프로바이더 설정에 따라 대화에서 도구 승인을 요청할 수 있다. 수행·검증 결과는 최종 JSON에서 워커가 회수한다. 웹과 Paseo에서 프로젝트 설정의 버튼을 누르면 보드가 실행되는 Mac에 Finder 폴더 선택 창이 열린다. 프로젝트 폴더는 하나, 작업 폴더는 여러 개를 한 번에 선택할 수 있다. 프로젝트 폴더에서 대화를 시작하고, 배정 당시 작업 폴더 목록 전체를 기획·실행·검증에 전달한다. 작업 폴더는 카드의 결과에 따라 여러 곳을 함께 사용할 수 있다. 경로 등록 자체가 프로바이더의 파일 권한을 변경하지는 않는다. 프로젝트 폴더를 생략한 경우 전용 폴더는 `<DB>.workspaces/<프로젝트 ID>/`다.
 
 실행 요청과 전달할 작업은 한 트랜잭션에 기록된다. DB별 백그라운드 워커가 생성 영수증·메시지 ID로 전달을 재시도한다. 담당자의 실제 에이전트 ID와 실행 메타데이터를 대조하고, 결과의 실행 ID와 인수조건 검토를 확인한다. 웹 창이나 서버를 닫아도 워커와 Paseo 대화가 이어진다. 재부팅·강제 종료 뒤에는 보드 조회 때 대기열이 복구된다. 명시적으로 재개하려면 `workboard worker`, `workboard serve` 또는 `workboard run resume RUN`으로 같은 전달을 이어간다. 권한 요청은 담당 대화에서 확인한다. 전달 오류는 카드 실행 기록과 `run show`에서 본다. 워커 자체 오류 로그는 `<DB>.worker.log`다.
 

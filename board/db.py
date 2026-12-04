@@ -70,8 +70,13 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS requests (
     key TEXT PRIMARY KEY, intent TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs
 );
-PRAGMA user_version = 2;
 """
+
+
+PROJECT_FOLDERS = """CREATE TABLE project_folders (
+    project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE, path TEXT NOT NULL,
+    PRIMARY KEY(project_id, path)
+)"""
 
 
 class Store:
@@ -82,7 +87,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 2:
+        if version != 3:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -91,8 +96,10 @@ class Store:
                             self.db.execute(statement)
                 elif version == 1:
                     self.db.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
-                    self.db.execute("PRAGMA user_version=2")
-                elif version != 2:
+                if version in (0, 1, 2):
+                    self.db.execute(PROJECT_FOLDERS)
+                    self.db.execute("PRAGMA user_version=3")
+                elif version != 3:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):
@@ -121,6 +128,8 @@ class Store:
     def project(self, id):
         row = self.one("SELECT * FROM projects WHERE id=?", id)
         require(row, "프로젝트를 찾을 수 없습니다.", "not_found")
+        row["work_paths"] = [r[0] for r in self.db.execute(
+            "SELECT path FROM project_folders WHERE project_id=? ORDER BY rowid", (id,))]
         return row
 
     def task(self, id):

@@ -25,18 +25,28 @@ def directory(value):
     return str(path.resolve())
 
 
-def project_create(s, title, cwd=None):
+def replace_work_paths(s, id, values):
+    paths = list(dict.fromkeys(directory(text(value, "작업 폴더")) for value in values))
+    s.db.execute("DELETE FROM project_folders WHERE project_id=?", (id,))
+    s.db.executemany("INSERT INTO project_folders(project_id,path) VALUES(?,?)", ((id, p) for p in paths))
+
+
+def project_create(s, title, cwd=None, work_paths=None):
     id = uid()
     s.db.execute("INSERT INTO projects(id,title,cwd,created_at) VALUES(?,?,?,?)",
                  (id, text(title, "프로젝트 이름"), directory(cwd), now()))
+    if work_paths:
+        replace_work_paths(s, id, work_paths)
     return s.project(id)
 
 
-def project_edit(s, id, title=None, cwd=None):
+def project_edit(s, id, title=None, cwd=None, work_paths=None):
     project = s.project(id)
     s.db.execute("UPDATE projects SET title=?,cwd=? WHERE id=?",
                  (project["title"] if title is None else text(title, "프로젝트 이름"),
                   project["cwd"] if cwd is None else directory(cwd), id))
+    if work_paths is not None:
+        replace_work_paths(s, id, work_paths)
     return s.project(id)
 
 

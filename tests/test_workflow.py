@@ -42,6 +42,44 @@ class WorkflowTest(unittest.TestCase):
     def verify(self, run, decision="accept", note="자료를 직접 확인"):
         return self.call("run.review", actor=run["batch_id"], id=run["id"], decision=decision, note=note)
 
+    def test_existing_project_databases_keep_their_paths(self):
+        import sqlite3
+        for version in (1, 2):
+            with self.subTest(version=version):
+                path = self.path.with_name(f"v{version}.db")
+                with sqlite3.connect(path) as db:
+                    db.execute("CREATE TABLE projects(id TEXT PRIMARY KEY,title TEXT,cwd TEXT,created_at TEXT)")
+                    db.execute("INSERT INTO projects VALUES('p','기존','/existing','created')")
+                    if version == 2:
+                        db.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
+                        db.execute("UPDATE projects SET archived_at='archived'")
+                    db.execute(f"PRAGMA user_version={version}")
+                with Store(path) as migrated:
+                    project = migrated.project("p")
+                    self.assertEqual(project["cwd"], "/existing")
+                    self.assertEqual(project["work_paths"], [])
+                    self.assertEqual(project["archived_at"], "archived" if version == 2 else None)
+
+    def test_work_paths_are_pinned_and_edits_are_atomic(self):
+        root = self.path.parent
+        paths = [str(root / name) for name in ("server", "site")]
+        for path in paths:
+            Path(path).mkdir()
+        project = self.call("project.edit", id=self.pid, cwd=str(root), work_paths=paths + paths)
+        self.assertEqual(project["work_paths"], paths)
+        run = self.start(self.task("양쪽 수정"), "delegate")
+        with self.assertRaises(BoardError):
+            self.call("project.edit", id=self.pid, title="실패", work_paths=["missing"])
+        self.assertEqual(self.call("project.show", id=self.pid), project)
+        self.call("project.edit", id=self.pid, work_paths=[])
+        job = self.store.one("SELECT * FROM jobs WHERE run_id=?", run["id"])
+        request = worker.request_for(self.store, job)
+        self.assertEqual(request["work_paths"], paths)
+        self.assertEqual(request["cwd"], str(root))
+        for path in paths:
+            self.assertIn(path, request["prompt"])
+        self.assertEqual(self.call("project.list")[0]["work_paths"], [])
+
     def test_delete_subtree_checks_revision_and_releases_surviving_dependencies(self):
         parent = self.task("삭제할 묶음")
         child = self.task("하위", parent)

@@ -184,8 +184,9 @@ async function refresh() {
   const p = projects.find((x) => x.id === projectId);
   $("project-title").textContent = p?.title || "작업 보드";
   $("project-path").textContent =
-    p?.cwd ||
-    (p ? "전용 작업 폴더" : archived ? "보관된 프로젝트가 없습니다." : "프로젝트를 만들어 첫 카드를 추가하세요.");
+    p ? ["프로젝트 폴더 · " + (p.cwd || "전용 작업 폴더"),
+      ...p.work_paths.map((path) => "작업 폴더 · " + path)].join("\n")
+      : archived ? "보관된 프로젝트가 없습니다." : "프로젝트를 만들어 첫 카드를 추가하세요.";
   $("edit-project").disabled = $("new-task").disabled = !p;
   renderColumns();
   if (detail) {
@@ -231,6 +232,33 @@ function renderColumns() {
     }),
   );
 }
+let draftFolder, draftWorkPaths;
+function renderFolders() {
+  $("project-folder").replaceChildren(
+    el("p", draftFolder || "프로젝트 전용 폴더 자동 생성"),
+    action("프로젝트 폴더 선택", () => pickFolder("project", draftFolder)),
+  );
+  if (draftFolder) $("project-folder").append(action("선택 해제", () => {
+    draftFolder = "";
+    renderFolders();
+  }));
+  $("work-folders").replaceChildren(...draftWorkPaths.map((path) => {
+    const item = el("div");
+    item.append(el("span", path), action("제거", () => {
+      draftWorkPaths = draftWorkPaths.filter((p) => p !== path);
+      renderFolders();
+    }));
+    return item;
+  }), action("작업 폴더 추가", () => pickFolder("work", draftWorkPaths.at(-1) || draftFolder)));
+}
+async function pickFolder(kind, initial) {
+  const draft = draftWorkPaths;
+  const paths = await api("folder.pick", { kind, path: initial || "" });
+  if (!paths.length || draft !== draftWorkPaths || !$("project-dialog").open) return;
+  if (kind === "project") draftFolder = paths[0];
+  else draftWorkPaths = [...new Set([...draftWorkPaths, ...paths])];
+  renderFolders();
+}
 function projectDialog(edit) {
   editingProject = edit ? projectId : "";
   $("archive-project").hidden = !edit;
@@ -239,7 +267,9 @@ function projectDialog(edit) {
   const p = edit ? projects.find((p) => p.id === projectId) : {};
   const f = $("project-form");
   f.elements.title.value = p.title || "";
-  f.elements.cwd.value = p.cwd || "";
+  draftFolder = p.cwd || "";
+  draftWorkPaths = [...(p.work_paths || [])];
+  renderFolders();
   $("project-heading").textContent = edit ? "프로젝트 편집" : "프로젝트 만들기";
   $("project-dialog").showModal();
 }
@@ -603,7 +633,8 @@ $("project-form").onsubmit = (e) => {
     const f = e.target,
       args = {
         title: f.elements.title.value,
-        cwd: f.elements.cwd.value.trim(),
+        cwd: draftFolder,
+        work_paths: draftWorkPaths,
       };
     const p = await api(
       editingProject ? "project.edit" : "project.create",

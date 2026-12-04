@@ -23,7 +23,7 @@ def parser():
                 flag = key if key in required else "--" + key.replace("_", "-")
                 options = {}
                 if key in LISTS:
-                    options["nargs"] = "*" if key in required else "+"
+                    options["nargs"] = "*" if key in required or key == "work_paths" else "+"
                 if key in ENUMS:
                     options["choices"] = ENUMS[key]
                 if key == "expected_revision":

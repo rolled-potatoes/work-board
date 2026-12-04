@@ -7,8 +7,9 @@ from .db import BoardError, now, require
 
 def projects(s, status="active"):
     require(status in ENUMS["status"], "프로젝트 목록 구분을 확인하세요.", "invalid")
-    return s.rows("SELECT * FROM projects WHERE (archived_at IS NOT NULL)=? ORDER BY rowid",
-                  status == "archived")
+    rows = s.db.execute("SELECT id FROM projects WHERE (archived_at IS NOT NULL)=? ORDER BY rowid",
+                        (status == "archived",))
+    return [s.project(row[0]) for row in rows]
 
 
 def archive(s, id):
@@ -43,10 +44,10 @@ OPERATIONS = {
     "project.list": ((), ("status",), projects),
     "project.archive": (("id",), (), archive),
     "project.restore": (("id",), (), restore),
-    "project.create": (("title",), ("cwd",), cards.project_create),
+    "project.create": (("title",), ("cwd", "work_paths"), cards.project_create),
     "project.show": (("id",), (), lambda s, id: s.project(id)),
     "project.delete": (("id",), (), deletion.project_delete),
-    "project.edit": (("id",), ("title", "cwd"), cards.project_edit),
+    "project.edit": (("id",), ("title", "cwd", "work_paths"), cards.project_edit),
     "task.list": (("project_id",), (), tasks),
     "task.show": (("id",), (), lambda s, id: s.detail(id)),
     "task.create": (("project_id", "title"), ("parent_id", *cards.FIELDS[1:]), cards.task_create),
@@ -62,7 +63,7 @@ OPERATIONS = {
     "run.review": (("id", "decision", "note"), (), workflow.review),
     "run.resume": (("id",), (), resume),
 }
-LISTS = {"after", "links", "result_links"}
+LISTS = {"after", "links", "result_links", "work_paths"}
 READS = {k for k in OPERATIONS if k.endswith((".show", ".list"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
@@ -127,6 +128,13 @@ def authorize(s, actor, name, args):
 
 
 def invoke(s, name, args, *, actor=None, wake=True):
+    if name == "folder.pick":
+        from .picker import pick
+        require(not actor and not os.environ.get("WORKBOARD_RUN_ID"), "사용자 화면에서 폴더를 선택하세요.", "forbidden")
+        require(isinstance(args, dict) and set(args) <= {"kind", "path"} and
+                isinstance(args.get("kind"), str) and isinstance(args.get("path", ""), str),
+                "폴더 선택 요청을 확인하세요.", "invalid")
+        return pick(**args)
     validate(name, args)
     inherited = os.environ.get("WORKBOARD_RUN_ID")
     require(not actor or not inherited or actor == inherited, "다른 실행의 담당자로 변경할 수 없습니다.", "forbidden")
