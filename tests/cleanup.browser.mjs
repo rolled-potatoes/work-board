@@ -30,9 +30,9 @@ function card(project, title, parent) {
     ...(parent ? ["--parent-id", parent] : []),
   );
 }
-function finish(task) {
+function finish(task, links = []) {
   const run = cli("run", "start", task.id, "manual");
-  cli("run", "submit", run.id, "내용 작성", "직접 확인");
+  cli("run", "submit", run.id, "내용 작성", "직접 확인", ...(links.length ? ["--result-links", ...links] : []));
   cli("run", "review", run.id, "accept", "내용 일치");
 }
 
@@ -63,7 +63,12 @@ async function exercise(page, url, layout, sentinel) {
   const parent = card(project.id, "작업 묶음");
   const child = card(project.id, "마친 하위", parent.id);
   const remaining = card(project.id, "남은 하위", parent.id);
-  finish(child);
+  const repo = join(dir, layout + "-repo");
+  const tree = join(dir, layout + "-worktree");
+  execFileSync("git", ["init", "-q", repo]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base"]);
+  execFileSync("git", ["-C", repo, "worktree", "add", "-qb", "child", tree]);
+  finish(child, [join(tree, "proof")]);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(9000);
@@ -137,6 +142,13 @@ async function exercise(page, url, layout, sentinel) {
   );
   await button("완료된 하위 카드 1개 펼치기").click();
   await button(child.title + " · 완료").click();
+  await button("세션·워크트리 정리").click();
+  const candidate = page.getByRole("checkbox", { name: tree, exact: true });
+  assert.equal(await candidate.isChecked(), false);
+  await candidate.check();
+  await button("세션 보관 및 선택한 워크트리 정리").click();
+  await page.getByText("정리를 마쳤습니다.", { exact: true }).first().waitFor();
+  assert.deepEqual(cli("task", "cleanupPreview", child.id), []);
   await confirmDeletion("카드 삭제", child.title, false);
   assert.equal(cli("task", "show", child.id).status, "done");
   await confirmDeletion("카드 삭제", child.title, true);

@@ -10,7 +10,7 @@ import { folderResult, pickFolder, rpc } from "./shared/board";
 async function call(input: RpcInput<typeof rpc> | { op: "folder.pick"; args: RpcInput<typeof pickFolder> }) {
   const child = spawn(join(homedir(), ".local", "bin", "workboard"), ["rpc"], {
     stdio: ["pipe", "pipe", "pipe"],
-    timeout: input.op === "folder.pick" ? 0 : 30000,
+    timeout: (input.op === "folder.pick" || input.op === "task.cleanup") ? 0 : 30000,
   });
   let out = "",
     err = "";

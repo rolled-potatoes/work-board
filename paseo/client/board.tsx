@@ -9,6 +9,7 @@ import {
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   card,
+  cleanupCandidates,
   detail,
   pickFolder,
   folderResult,
@@ -132,6 +133,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const [expandedCompleted, setExpandedCompleted] = useState<Set<string>>(
     new Set(),
   );
+  const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
   const [msg, notice] = useState(""),
     [error, setError] = useState(""),
@@ -264,6 +266,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     setNewCard(false);
     setProjectForm(null);
     setConfirmDelete("");
+    setCleanup(null);
     setExpandedRun(next.expandedRun);
     notice("");
   }
@@ -687,6 +690,34 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               </View>
             )}
           </View>
+          {t.status === "done" && (cleanup?.id !== t.id
+            ? button("세션·워크트리 정리", () => void act(async () => {
+                const trees = cleanupCandidates.parse(await call({ op: "task.cleanupPreview", args: { id: t.id } }));
+                setCleanup({ id: t.id, trees, selected: [] });
+              }, ""))
+            : <View style={box}>
+                {line("세션 보관 및 워크트리 정리", true)}
+                {!cleanup.trees.length && line("결과 파일에서 찾은 워크트리가 없습니다.")}
+                {cleanup.trees.map((tree) => {
+                  const checked = cleanup.selected.includes(tree.path);
+                  return <View key={tree.path}>
+                    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} disabled={busy}
+                      onPress={() => setCleanup({ ...cleanup, selected: checked
+                        ? cleanup.selected.filter((path) => path !== tree.path) : [...cleanup.selected, tree.path] })}>
+                      {line((checked ? "☑ " : "☐ ") + tree.path)}
+                    </Pressable>
+                    {line("함께 참조한 카드 · " + (tree.shared.map((card) => card.title + " (" + card.id + ")").join(", ") || "없음"))}
+                  </View>;
+                })}
+                {button(cleanup.selected.length ? "세션 보관 및 선택한 워크트리 정리" : "세션만 보관", () => void act(async () => {
+                  try {
+                    await call({ op: "task.cleanup", args: { id: t.id, worktrees: cleanup.selected } });
+                  } finally {
+                    setCleanup(null);
+                  }
+                }, "정리를 마쳤습니다."))}
+                {button("취소", () => setCleanup(null))}
+              </View>)}
           {!archived && t.status !== "done" && !active && (
             <View style={row}>
               {["todo", "planning", "ready"].includes(t.status) &&

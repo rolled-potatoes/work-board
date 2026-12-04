@@ -105,7 +105,13 @@ async function exchange(paseo, q) {
     agent_id: agent.id,
     chat_url: `paseo://h/${encodeURIComponent(agent.address.serverId)}/agent/${encodeURIComponent(agent.id)}`,
   };
-  if (q.op === "notify") {
+  if (q.op === "archive") {
+    if (reply.chat_url !== q.chat_url)
+      throw new Error("이 실행에 기록된 Paseo 호스트와 대화 주소가 다릅니다.");
+    if (!agent.archivedAt && (agent.activeTurn || agent.pendingPermissions?.length || agent.status === "running"))
+      throw new Error("작업 중인 세션입니다. 대화가 끝난 뒤 다시 시도하세요.");
+    reply.archived_at = agent.archivedAt || (await agent.archive()).archivedAt;
+  } else if (q.op === "notify") {
     await agent.send(q.prompt, {
       messageId: q.message_id,
       activeTurnBehavior: "queue",

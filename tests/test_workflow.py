@@ -1,6 +1,7 @@
 import concurrent.futures
 import json
 import os
+import subprocess
 import threading
 import unittest
 from pathlib import Path
@@ -41,6 +42,62 @@ class WorkflowTest(unittest.TestCase):
 
     def verify(self, run, decision="accept", note="자료를 직접 확인"):
         return self.call("run.review", actor=run["batch_id"], id=run["id"], decision=decision, note=note)
+
+    @patch("board.worker.exchange")
+    def test_cleanup_only_archives_completed_cards_own_sessions(self, exchange):
+        card = self.task("완료 카드")
+        plan = self.start(card, "plan")
+        other = self.start(self.task("다른 카드"), "plan")
+        with self.assertRaises(BoardError):
+            self.call("task.cleanup", id=card)
+        manual = self.start(card, "manual")
+        self.submit(manual)
+        self.verify(manual)
+        with self.assertRaises(BoardError):
+            self.call("task.cleanup", id=card)
+        self.store.db.execute("UPDATE jobs SET phase='done' WHERE target_id=?", (plan["id"],))
+        self.store.db.execute("UPDATE runs SET agent_id=id,chat_url='paseo://test' WHERE id=?", (plan["id"],))
+        with self.assertRaises(BoardError):
+            self.call("task.cleanup", actor=other["id"], id=card)
+        exchange.assert_not_called()
+        exchange.return_value = {"archived_at": "today"}
+        self.assertEqual(self.call("task.cleanup", id=card), {"archived_sessions": 1, "removed_worktrees": []})
+        exchange.assert_called_once_with("paseo", {"op": "archive", "agent_id": plan["id"],
+                                                   "run_id": plan["id"], "chat_url": "paseo://test"})
+
+    def test_cleanup_candidates_and_selected_removal(self):
+        repo = self.path.parent / "repo"
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *map(str, args)], check=True, capture_output=True)
+        repo.mkdir()
+        git("init")
+        git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+        first, second = [self.path.parent / name for name in ("first", "second")]
+        for tree in (first, second):
+            git("worktree", "add", "-b", tree.name, tree)
+        card = self.task("정리할 카드")
+        run = self.start(card, "manual")
+        self.submit(run, result_links=[str(first / "missing"), second.as_uri(), str(repo), "https://example.org"])
+        self.verify(run)
+        other = self.task("공유 카드")
+        self.submit(self.start(other, "manual"), result_links=[str(first / "proof")])
+        preview = self.call("task.cleanupPreview", id=card)
+        self.assertEqual(preview, [{"path": str(first), "shared": [{"id": other, "title": "공유 카드"}]},
+                                   {"path": str(second), "shared": []}])
+        self.call("task.cleanup", id=card)
+        with self.assertRaises(BoardError):
+            self.call("task.cleanup", id=card, worktrees=[str(repo)])
+        local = first / "untracked.txt"
+        local.touch()
+        with self.assertRaises(BoardError):
+            self.call("task.cleanup", id=card, worktrees=[str(second), str(first)])
+        self.assertTrue(local.exists() and second.exists())
+        local.unlink()
+        self.call("task.cleanup", id=card, worktrees=[str(first)])
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        git("show-ref", "--verify", "refs/heads/first")
+        self.assertEqual(self.call("task.cleanupPreview", id=card), preview[1:])
 
     def test_existing_project_databases_keep_their_paths(self):
         import sqlite3

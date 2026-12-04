@@ -40,6 +40,7 @@ const fields = [
   "links",
 ];
 let archived = false;
+let cleanupPreview = null;
 let projects = [],
   cards = [],
   projectId = new URLSearchParams(location.search).get("project") || "",
@@ -315,6 +316,7 @@ function newDialog(parent) {
 async function openCard(id) {
   const t = await api("task.show", { id });
   opened = t;
+  cleanupPreview = null;
   reviewKey = depsKey = "";
   for (const k of fields)
     $("body-form").elements[k].value =
@@ -355,6 +357,45 @@ async function start(mode) {
       : "실행 기록에 배정했습니다.",
   );
 }
+function renderCleanup(acts, id) {
+  const preview = cleanupPreview;
+  if (preview?.id !== id) {
+    acts.append(action("세션·워크트리 정리", async () => {
+      const trees = await api("task.cleanupPreview", { id });
+      if (opened?.id !== id) return;
+      cleanupPreview = { id, trees, selected: new Set() };
+      renderDetail();
+    }));
+    return;
+  }
+  const panel = el("fieldset");
+  panel.append(el("legend", "세션 보관 및 워크트리 정리"));
+  if (!preview.trees.length) panel.append(el("p", "결과 파일에서 찾은 워크트리가 없습니다."));
+  for (const tree of preview.trees) {
+    const label = el("label");
+    const input = el("input");
+    input.type = "checkbox";
+    input.checked = preview.selected.has(tree.path);
+    input.onchange = () => {
+      if (input.checked) preview.selected.add(tree.path);
+      else preview.selected.delete(tree.path);
+      renderDetail();
+    };
+    label.append(input, tree.path);
+    panel.append(label, el("p", "함께 참조한 카드 · " +
+      (tree.shared.map((card) => card.title + " (" + card.id + ")").join(", ") || "없음")));
+  }
+  panel.append(action(preview.selected.size ? "세션 보관 및 선택한 워크트리 정리" : "세션만 보관", async () => {
+    try {
+      await doAction("task.cleanup", { id, worktrees: [...preview.selected] }, "정리를 마쳤습니다.");
+    } finally {
+      cleanupPreview = null;
+      if (opened?.id === id) renderDetail();
+    }
+  }), action("취소", () => { cleanupPreview = null; renderDetail(); }));
+  acts.append(panel);
+}
+
 function renderDetail() {
   const t = opened,
     active = t.runs.find(
@@ -376,6 +417,7 @@ function renderDetail() {
   for (const input of $("body-form").elements) input.disabled = frozen;
   const acts = $("task-actions");
   acts.replaceChildren();
+  if (frozen) renderCleanup(acts, t.id);
   if (t.parent_id)
     acts.append(action("상위 카드 열기", () => openCard(t.parent_id)));
   if (

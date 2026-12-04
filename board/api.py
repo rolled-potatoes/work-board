@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, deletion, workflow
+from . import cards, cleanup, deletion, workflow
 from .db import BoardError, now, require
 
 
@@ -51,6 +51,8 @@ OPERATIONS = {
     "task.list": (("project_id",), (), tasks),
     "task.show": (("id",), (), workflow.task_detail),
     "task.create": (("project_id", "title"), ("parent_id", *cards.FIELDS[1:]), cards.task_create),
+    "task.cleanupPreview": (("id",), (), cleanup.candidates),
+    "task.cleanup": (("id",), ("worktrees",), cleanup.cleanup),
     "task.delete": (("id",), ("expected_revision",), deletion.task_delete),
     "task.edit": (("id",), (*cards.FIELDS, "expected_revision"), cards.task_edit),
     "task.depend": (("id", "after"), ("expected_revision",), cards.task_depend),
@@ -63,8 +65,8 @@ OPERATIONS = {
     "run.review": (("id", "decision", "note"), (), workflow.review),
     "run.resume": (("id",), (), resume),
 }
-LISTS = {"after", "links", "result_links", "work_paths"}
-READS = {k for k in OPERATIONS if k.endswith((".show", ".list"))}
+LISTS = {"after", "links", "result_links", "work_paths", "worktrees"}
+READS = {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
 
@@ -139,6 +141,9 @@ def invoke(s, name, args, *, actor=None, wake=True):
     inherited = os.environ.get("WORKBOARD_RUN_ID")
     require(not actor or not inherited or actor == inherited, "다른 실행의 담당자로 변경할 수 없습니다.", "forbidden")
     actor = inherited or actor
+    if name == "task.cleanup":
+        authorize(s, actor, name, args)
+        return cleanup.cleanup(s, **args)
     with s.transaction(write=name not in READS):
         authorize(s, actor, name, args)
         kwargs = dict(args)

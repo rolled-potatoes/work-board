@@ -272,6 +272,11 @@ section {
   padding-top: 1rem;
   border-top: 1px solid var(--line);
 }
+#task-actions fieldset {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 #dependencies label {
   display: flex;
   align-items: center;

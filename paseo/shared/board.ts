@@ -16,6 +16,8 @@ export const rpc = defineRpc({
       "task.show",
       "task.create",
       "task.edit",
+      "task.cleanupPreview",
+      "task.cleanup",
       "task.delete",
       "task.depend",
       "task.assign",
@@ -98,3 +100,7 @@ export const detail = card.extend({
 });
 export type Card = z.infer<typeof card>;
 export type Detail = z.infer<typeof detail>;
+
+export const cleanupCandidates = z.array(z.object({
+  path: z.string(), shared: z.array(z.object({ id: z.string(), title: z.string() })),
+}));

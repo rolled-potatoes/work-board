@@ -16,6 +16,8 @@ DESCRIPTIONS = {
     "project.edit": "Edit project name, project directory or work directories for future runs.",
     "task.list": "Read the project's board.", "task.show": "Read card, children, revision and run history.",
     "task.create": "Create a card or split a card using parent_id.",
+    "task.cleanupPreview": "List linked Git worktrees referenced by completed card results and their shared cards.",
+    "task.cleanup": "Archive completed card sessions and remove only selected linked worktrees.",
     "task.delete": "Delete the card, its children and their board execution history.",
     "task.edit": "Save card fields. Pass expected_revision to detect concurrent edits.",
     "task.depend": "Replace the list of predecessor IDs on a card.",
