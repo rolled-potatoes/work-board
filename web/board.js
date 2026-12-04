@@ -42,7 +42,7 @@ const fields = [
 let archived = false;
 let projects = [],
   cards = [],
-  projectId = "",
+  projectId = new URLSearchParams(location.search).get("project") || "",
   opened = null,
   draftRevision = 0,
   parentForNew = null;
@@ -151,17 +151,19 @@ async function refresh() {
   const gen = ++renderGeneration;
   const options = await api("project.list", { status: archived ? "archived" : "active" });
   if (gen !== renderGeneration) return;
-  projects = options;
-  if (!projects.some((p) => p.id === projectId))
-    projectId = projects[0]?.id || "";
-  const id = projectId,
-    taskId = opened?.id;
-  const items = id ? await api("task.list", { project_id: id }) : [];
+  const id = options.some((p) => p.id === projectId) ? projectId : "";
+  const visible = id ? options.filter((p) => p.id === id) : options;
+  const taskId = opened?.id;
+  const items = (await Promise.all(
+    visible.map((p) => api("task.list", { project_id: p.id })),
+  )).flat();
   const detail = items.some((task) => task.id === taskId)
     ? await api("task.show", { id: taskId })
     : null;
-  if (gen !== renderGeneration || id !== projectId || taskId !== opened?.id)
+  if (gen !== renderGeneration || taskId !== opened?.id)
     return;
+  projects = options;
+  if (projectId !== id) selectProject(id);
   cards = items;
   if (taskId && !detail) {
     opened = null;
@@ -171,10 +173,11 @@ async function refresh() {
     $("project-dialog").close();
   if (
     $("new-dialog").open &&
-    (creatingInProject !== id || (parentForNew && !detail))
+    (parentForNew ? !detail : creatingInProject !== id)
   )
     $("new-dialog").close();
   $("project").replaceChildren(
+    new Option("전체 프로젝트", ""),
     ...projects.map((p) => new Option(p.title, p.id)),
   );
   $("archive-list").setAttribute("aria-pressed", String(archived));
@@ -182,12 +185,13 @@ async function refresh() {
   $("new-project").hidden = archived;
   $("project").value = projectId;
   const p = projects.find((x) => x.id === projectId);
-  $("project-title").textContent = p?.title || "작업 보드";
+  $("project-title").textContent = p?.title || "전체 프로젝트";
   $("project-path").textContent =
     p ? ["프로젝트 폴더 · " + (p.cwd || "전용 작업 폴더"),
       ...p.work_paths.map((path) => "작업 폴더 · " + path)].join("\n")
-      : archived ? "보관된 프로젝트가 없습니다." : "프로젝트를 만들어 첫 카드를 추가하세요.";
-  $("edit-project").disabled = $("new-task").disabled = !p;
+      : projects.length ? "" : archived ? "보관된 프로젝트가 없습니다." : "프로젝트를 만들어 첫 카드를 추가하세요.";
+  $("edit-project").disabled = !p;
+  $("new-task").disabled = !projects.length;
   renderColumns();
   if (detail) {
     opened = detail;
@@ -195,18 +199,33 @@ async function refresh() {
   }
 }
 function renderColumns() {
-  $("columns").replaceChildren(
-    ...Object.entries(states).map(([key, label]) => {
-      const col = el("div", undefined, "column"),
-        head = el("div", label, "column-head");
-      const group = cards.filter((t) => !t.parent_id && t.status === key);
-      head.append(el("span", String(group.length), "count"));
-      col.append(head);
+  const table = el("table");
+  table.setAttribute("aria-label", "프로젝트와 상태별 카드");
+  const header = table.createTHead().insertRow();
+  const visible = projects.filter((p) => !projectId || p.id === projectId);
+  const roots = cards.filter((t) => !t.parent_id);
+  for (const [key, label] of [["", "프로젝트"], ...Object.entries(states)]) {
+    const th = el("th", label);
+    th.scope = "col";
+    if (key) th.append(el("span", String(roots.filter((t) => t.status === key).length), "count"));
+    header.append(th);
+  }
+  const body = table.createTBody();
+  for (const project of visible) {
+    const row = body.insertRow();
+    const name = el("th", project.title);
+    name.scope = "row";
+    row.append(name);
+    const rowCards = roots.filter((t) => t.project_id === project.id);
+    for (const key of Object.keys(states)) {
+      const col = row.insertCell();
+      col.className = "column";
+      const group = rowCards.filter((t) => t.status === key);
       if (key === "done" && group.length) {
         col.append(
-          completedToggle(projectId, "완료 카드", group.length, renderColumns),
+          completedToggle(project.id, "완료 카드", group.length, renderColumns),
         );
-        if (!expandedCompleted.has(projectId)) return col;
+        if (!expandedCompleted.has(project.id)) continue;
       }
       for (const t of group) {
         const b = action("", () => openCard(t.id));
@@ -224,13 +243,19 @@ function renderColumns() {
                 " 완료",
             ),
           );
+        for (const child of children) {
+          const label = states[child.status] + " " + child.title;
+          const line = el("small", label, "child-task");
+          line.title = label;
+          b.append(line);
+        }
         if (t.owner) b.append(el("small", owners[t.owner]));
         col.append(b);
       }
       if (!group.length) col.append(el("p", "카드 없음", "empty"));
-      return col;
-    }),
-  );
+    }
+  }
+  $("columns").replaceChildren(table);
 }
 let draftFolder, draftWorkPaths;
 function renderFolders() {
@@ -274,9 +299,16 @@ function projectDialog(edit) {
   $("project-dialog").showModal();
 }
 function newDialog(parent) {
-  creatingInProject = projectId;
+  creatingInProject = parent ? opened.project_id : projectId;
   parentForNew = parent;
   $("new-form").reset();
+  const selector = $("new-form").elements.project_id;
+  selector.replaceChildren(
+    new Option("프로젝트 선택", ""),
+    ...projects.map((p) => new Option(p.title, p.id)),
+  );
+  selector.value = creatingInProject;
+  selector.disabled = Boolean(parent);
   $("new-heading").textContent = parent ? "하위 카드 만들기" : "카드 만들기";
   $("new-dialog").showModal();
 }
@@ -399,7 +431,7 @@ function renderDetail() {
   if (!childBox.childElementCount)
     childBox.append(el("small", "하위 카드 없음"));
   const peers = cards.filter(
-    (c) => c.id !== t.id && c.parent_id === t.parent_id,
+    (c) => c.project_id === t.project_id && c.id !== t.id && c.parent_id === t.parent_id,
   );
   const depMode = frozen || !!active,
     signature = JSON.stringify([
@@ -568,6 +600,7 @@ $("new-project").onclick = () => projectDialog(false);
 $("edit-project").onclick = () => projectDialog(true);
 $("archive-list").onclick = () => guarded(async () => {
   archived = !archived;
+  selectProject("");
   await refresh();
 });
 $("archive-project").onclick = () => guarded(async () => {
@@ -589,7 +622,6 @@ $("delete-project").onclick = () =>
     await api("project.delete", { id: project.id });
     $("project-dialog").close();
     await refresh();
-    localStorage.setItem("workboard.project", projectId);
     status("프로젝트를 삭제했습니다.");
   });
 $("delete-task").onclick = () =>
@@ -615,12 +647,10 @@ $("copy-id").onclick = () =>
     status("카드 ID를 복사했습니다.");
   });
 $("new-task").onclick = () => newDialog(null);
-$("project").onchange = () =>
-  guarded(async () => {
-    projectId = $("project").value;
-    localStorage.setItem("workboard.project", projectId);
-    await refresh();
-  });
+$("project").onchange = () => {
+  selectProject($("project").value);
+  refresh().catch((error) => status(error.message));
+};
 $("detail").onclose = () => {
   opened = null;
   waitingChat = null;
@@ -640,8 +670,7 @@ $("project-form").onsubmit = (e) => {
       editingProject ? "project.edit" : "project.create",
       editingProject ? { ...args, id: editingProject } : args,
     );
-    projectId = p.id;
-    localStorage.setItem("workboard.project", p.id);
+    selectProject(p.id);
     $("project-dialog").close();
     await refresh();
   });
@@ -650,8 +679,10 @@ $("new-form").onsubmit = (e) => {
   e.preventDefault();
   guarded(async () => {
     const args = Object.fromEntries(new FormData(e.target));
-    args.project_id = creatingInProject;
-    if (parentForNew) args.parent_id = parentForNew;
+    if (parentForNew) {
+      args.parent_id = parentForNew;
+      args.project_id = creatingInProject;
+    }
     const t = await api("task.create", args);
     $("new-dialog").close();
     await refresh();
@@ -686,7 +717,13 @@ $("deps-form").onsubmit = (e) => {
     await refresh();
   });
 };
-projectId = localStorage.getItem("workboard.project") || "";
+function selectProject(id) {
+  projectId = id;
+  const url = new URL(location.href);
+  if (id) url.searchParams.set("project", id);
+  else url.searchParams.delete("project");
+  history.replaceState(null, "", url);
+}
 async function poll() {
   try {
     if (!pending) await refresh();

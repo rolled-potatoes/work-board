@@ -42,7 +42,6 @@ header,
 .actions,
 .dialog-heading,
 .project-nav,
-.column-head,
 .brand {
   display: flex;
   align-items: center;
@@ -149,55 +148,39 @@ button:disabled {
   flex-wrap: wrap;
 }
 .board {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(11.4rem, 1fr));
-  gap: 0.75rem;
   overflow-x: auto;
-  padding-bottom: 0.8rem;
-  align-items: stretch;
+}
+.board table {
+  width: 100%;
+  min-width: 76rem;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.board th,
+.board td {
+  padding: 0.65rem;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.board th {
+  background: var(--panel);
+}
+.board th:first-child {
+  position: sticky;
+  left: 0;
+  width: 9rem;
 }
 .column {
-  border: 1px solid var(--line);
   background: var(--track);
-  border-radius: 0.7rem;
-  min-height: clamp(18rem, 58vh, 48rem);
-  padding: 0.75rem;
-}
-.column-head {
-  font-size: 0.94rem;
-  font-weight: 700;
-  margin-bottom: 0.75rem;
-}
-.column-head:before {
-  content: "";
-  width: 0.56rem;
-  height: 0.56rem;
-  border-radius: 50%;
-  background: var(--dot);
 }
 .count {
-  margin-left: auto;
-  font-size: 0.8rem;
+  margin-left: 0.5rem;
   color: var(--muted);
-  font-weight: 500;
-}
-.column:nth-child(1) {
-  --dot: #888e87;
-}
-.column:nth-child(2) {
-  --dot: #9673bd;
-}
-.column:nth-child(3) {
-  --dot: #bb8141;
-}
-.column:nth-child(4) {
-  --dot: #477fa7;
-}
-.column:nth-child(5) {
-  --dot: #bc8852;
-}
-.column:nth-child(6) {
-  --dot: #509771;
+  font-size: 0.8rem;
 }
 .card {
   display: block;
@@ -217,6 +200,11 @@ button:disabled {
 .card small {
   font-size: 0.75rem;
   font-weight: 400;
+}
+.card .child-task {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .empty {
   color: var(--muted);
@@ -346,13 +334,6 @@ pre {
   }
   main {
     padding: 1rem;
-  }
-  .board {
-    grid-template-columns: repeat(6, minmax(14rem, 72vw));
-    scroll-snap-type: x proximity;
-  }
-  .column {
-    scroll-snap-align: start;
   }
   .pair {
     grid-template-columns: 1fr;

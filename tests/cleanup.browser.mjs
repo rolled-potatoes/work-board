@@ -36,6 +36,26 @@ function finish(task) {
   cli("run", "review", run.id, "accept", "내용 일치");
 }
 
+async function checkProjectGrid(page, url, project, parent, sentinel) {
+  await page.goto(url);
+  const rows = page.locator("#columns tbody tr");
+  const rowFor = (title) => rows.filter({ has: page.getByRole("rowheader", { name: title, exact: true }) });
+  const other = rowFor(sentinel.title);
+  await other.locator("td").nth(2).getByRole("button", { name: "배치 검증 카드" }).waitFor();
+  assert.deepEqual(await page.getByRole("columnheader").allTextContents().then(
+    (labels) => labels.map((label) => label.replace(/\d+$/, "")),
+  ), ["프로젝트", "할 일", "기획 중", "실행 대기", "진행 중", "검토", "완료"]);
+  assert.equal(cli("task", "show", parent.id).status, "running");
+  await rowFor(project.title).locator("td").nth(3).getByText(parent.title, { exact: true }).waitFor();
+  assert.equal(await rows.count(), 2);
+  await page.locator("#project").selectOption(project.id);
+  await other.waitFor({ state: "detached" });
+  assert.equal(await rows.count(), 1);
+  await page.locator("#project").selectOption("");
+  await other.locator("td").nth(2).getByRole("button", { name: "배치 검증 카드" }).waitFor();
+  assert.equal(await rows.count(), 2);
+}
+
 async function exercise(page, url, layout, sentinel) {
   const project = cli("project", "create", "화면 검증 " + layout);
   const done = card(project.id, "완료한 카드");
@@ -57,7 +77,15 @@ async function exercise(page, url, layout, sentinel) {
     });
     await Promise.all([prompt, button(label).click()]);
   }
-  await page.goto(url);
+  await checkProjectGrid(page, url, project, parent, sentinel);
+  const parentCard = page.locator("#columns .card").filter({ hasText: parent.title });
+  assert.deepEqual(await parentCard.locator(".child-task").allTextContents(), [
+    "완료 " + child.title,
+    "할 일 " + remaining.title,
+  ]);
+  assert.equal(await page.locator("#columns .card strong").allTextContents().then(
+    (titles) => titles.some((title) => title === child.title || title === remaining.title),
+  ), false);
   await page.locator("#project").selectOption(project.id);
   await page.getByRole("heading", { name: project.title }).waitFor();
   cli("project", "edit", project.id, "--cwd", dir);
@@ -130,7 +158,7 @@ async function exercise(page, url, layout, sentinel) {
   await confirmDeletion("프로젝트 삭제", project.title, false);
   assert.equal(cli("project", "show", project.id).title, project.title);
   await confirmDeletion("프로젝트 삭제", project.title, true);
-  await page.getByRole("heading", { name: sentinel.title }).waitFor();
+  await page.getByRole("rowheader", { name: sentinel.title }).waitFor();
   assert.deepEqual(
     cli("project", "list").map((p) => p.id),
     [sentinel.id],
@@ -145,6 +173,7 @@ let server, browser;
 try {
   for (const name of ["server", "site", "specs"]) await mkdir(join(dir, name));
   const sentinel = cli("project", "create", "보존할 프로젝트");
+  cli("task", "ready", card(sentinel.id, "배치 검증 카드").id);
   server = spawn(bin, ["serve", "--port", "0"], {
     env,
     stdio: ["ignore", "pipe", "inherit"],
@@ -174,11 +203,12 @@ try {
   await page.getByRole("heading", { name: stale.title }).waitFor();
   cli("task", "delete", stale.id);
   await page.locator("#detail").waitFor({ state: "hidden" });
+  await page.locator("#project").selectOption(sentinel.id);
   await page.getByRole("button", { name: "프로젝트 편집" }).click();
   cli("project", "delete", sentinel.id);
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#new-task").isDisabled(), true);
-  assert.equal(await page.locator("#project option").count(), 0);
+  assert.equal(await page.locator("#project option").count(), 1);
   console.log("다른 창에서 카드·마지막 프로젝트를 삭제한 뒤 빈 보드로 복귀");
 } finally {
   await browser?.close();
