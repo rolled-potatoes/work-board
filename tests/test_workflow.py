@@ -102,13 +102,33 @@ class WorkflowTest(unittest.TestCase):
         self.assertIsNone(self.store.one("SELECT 1 FROM requests WHERE key='subtask'"))
         self.assertFalse(self.store.rows("PRAGMA foreign_key_check"))
 
+    @patch.dict(os.environ, {"WORKBOARD_EXECUTOR": "paseo"})
+    def test_batch_children_wait_for_coordinator_and_reuse_it_after_rejection(self):
+        root = self.task("묶음")
+        child = self.task("작업", root)
+        batch = self.start(root, "batch")
+        launch, = worker.due_jobs(self.store)
+        self.assertEqual(worker.request_for(self.store, launch)["workspace_title"], "묶음")
+        with self.store.transaction():
+            worker.apply_reply(self.store, launch, {"agent_id": batch["id"], "chat_url": "chat"})
+            self.store.db.execute("UPDATE jobs SET phase='done' WHERE id=?", (launch["id"],))
+        first, = worker.due_jobs(self.store)
+        self.assertEqual(worker.request_for(self.store, first)["batch_id"], batch["id"])
+        run = self.store.active(child)
+        self.submit(run)
+        self.verify(run, "reject", "보완")
+        retry = self.store.active(child)
+        self.assertNotEqual(retry["id"], run["id"])
+        job = self.store.one("SELECT * FROM jobs WHERE run_id=?", retry["id"])
+        self.assertEqual(worker.request_for(self.store, job)["batch_id"], batch["id"])
+
     def test_delete_in_batch_preserves_sibling_and_does_not_launch_blocked_successor(self):
         parent = self.task("상위")
         a, b, c = (self.task(title, parent) for title in ("A", "B", "C"))
         self.call("task.depend", id=b, after=[a])
         batch = self.start(parent, "batch")
         a_run = self.store.active(a)
-        a_job = next(job for job in worker.due_jobs(self.store) if job["run_id"] == a_run["id"])
+        a_job = self.store.one("SELECT * FROM jobs WHERE run_id=?", a_run["id"])
         c_run = self.store.active(c)
         self.call("task.delete", id=a)
         with patch.object(worker, "exchange") as exchange:

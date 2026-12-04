@@ -94,7 +94,13 @@ def request_for(s, job):
         prompt = launch_prompt(target)
     elif op == "notify":
         prompt = review_prompt(run)
-    return {"op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": job["id"],
+    placement = {}
+    if op == "create" and target["executor"] == "paseo":
+        if target["mode"] == "batch":
+            placement["workspace_title"] = snap["task"]["title"]
+        elif target["batch_id"]:
+            placement["batch_id"] = target["batch_id"]
+    return {**placement, "op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": job["id"],
             "mode": target["mode"], "use_mcp": target["mode"] == "plan", "agent_id": target["agent_id"] or target["id"],
             "title": f"{snap['task']['title']} · " + {"batch": "일괄 검증", "plan": "기획", "delegate": "실행"}[target["mode"]],
             "cwd": snap["cwd"], "work_paths": snap["project"].get("work_paths", []),
@@ -201,6 +207,8 @@ def deliver(path, job):
 def due_jobs(s):
     # One review turn at a time in each coordinator chat. Other chats are independent.
     return s.rows("SELECT j.* " + ELIGIBLE_JOBS + """ AND j.next_at<=?
+                     AND (j.kind!='launch' OR j.phase!='send' OR t.executor!='paseo' OR t.batch_id IS NULL
+                          OR EXISTS (SELECT 1 FROM runs batch WHERE batch.id=t.batch_id AND batch.agent_id IS NOT NULL))
                      AND (j.kind!='verify' OR (t.agent_id IS NOT NULL AND NOT EXISTS (
                          SELECT 1 FROM jobs earlier WHERE earlier.target_id=j.target_id
                          AND earlier.kind='verify' AND earlier.phase!='done' AND earlier.rowid<j.rowid)))

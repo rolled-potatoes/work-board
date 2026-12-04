@@ -45,15 +45,15 @@ async function exchange(paseo, q) {
       provider: await resolveProvider(paseo, q.provider, q.cwd),
     };
   let agent = paseo.agents.ref(q.agent_id);
+  let expectedWorkspace;
   if (q.op === "create") {
     const env = { WORKBOARD_DB: q.db, WORKBOARD_RUN_ID: q.run_id };
     const provider = await resolveProvider(paseo, q.provider, q.cwd);
     // Retry the whole persisted create-and-initial-prompt operation, including its daemon receipt.
-    agent = await paseo.agents.create({
+    const options = {
       agentId: q.agent_id,
       idempotencyKey: q.run_id,
       clientMessageId: q.message_id,
-      cwd: q.cwd,
       title: q.title,
       config: {
         provider,
@@ -75,15 +75,30 @@ async function exchange(paseo, q) {
       env,
       ...(q.mode === "plan" ? {} : { outputSchema: outputSchema(q.mode) }),
       ...(q.prompt ? { prompt: q.prompt } : {}),
-    });
+    };
+    if (q.batch_id) {
+      const coordinator = paseo.agents.ref(q.batch_id);
+      await coordinator.refresh();
+      if (!coordinator.workspaceId || coordinator.metadata?.["workboard.run"] !== q.batch_id)
+        throw new Error("일괄 위임 대화의 워크스페이스를 확인할 수 없습니다.");
+      expectedWorkspace = coordinator.workspaceId;
+      agent = await paseo.workspaces.ref(expectedWorkspace).agents.create(options);
+    } else {
+      agent = await paseo.agents.create({ ...options, cwd: q.cwd });
+    }
   }
   const actual = await agent.refresh();
   if (
     !actual ||
     agent.id !== q.agent_id ||
+    (expectedWorkspace && agent.workspaceId !== expectedWorkspace) ||
     agent.metadata?.["workboard.run"] !== q.run_id
   ) {
     throw new Error("Paseo 에이전트의 실제 실행 연결이 일치하지 않습니다.");
+  }
+  if (q.op === "create" && q.workspace_title) {
+    if (!agent.workspaceId) throw new Error("일괄 위임 워크스페이스가 없습니다.");
+    await paseo.workspaces.ref(agent.workspaceId).setTitle(q.workspace_title);
   }
   const reply = {
     run_id: q.run_id,
