@@ -61,13 +61,13 @@ FOLDER_INSTRUCTION = ("cwd는 프로젝트 지침·스킬·스펙을 확인할 �
 def launch_prompt(run):
     snap = FOLDER_INSTRUCTION + dump(run["snapshot"])
     if run["mode"] == "plan":
-        return (f"Workboard 카드 전용 기획 대화입니다. 카드 {run['task_id']}, 실행 {run['id']}. "
+        return (f"현재 역할은 워크보드 PO입니다. 이번 배정은 카드 기획과 저장까지입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/po.md를 먼저 읽으세요. 카드 {run['task_id']}, 실행 {run['id']}. "
                 "로컬에 ~/.agents/references/planning/role.md가 있으면 그 기획 원칙도 활용하세요. "
                 "필요한 판단은 이 대화에서 사용자에게 묻고, 제안과 확정 결정을 구분하세요. "
                 "카드가 기록 원본입니다. 연결한 workboard MCP의 task_show로 현재 판본을 읽고, "
                 "명시적으로 합의한 왜·무엇·명세·결정과 이유·지시·인수조건을 task_edit로 저장하세요. "
                 "분할은 task_create(parent_id)와 task_depend를 사용하세요. 저장 후 실행을 시작하지 마세요.\n" + snap)
-    return (f"Workboard 실행 {run['id']}의 담당자입니다. 아래 고정 판본과 검증된 선행 결과로 "
+    return (f"현재 역할은 워크보드 작업자입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/worker.md를 먼저 읽으세요. 카드 {run['task_id']}, 실행 {run['id']}의 담당자입니다. 아래 고정 판본과 검증된 선행 결과로 "
             "지시를 직접 수행하고 인수조건을 확인하세요. 다른 담당자의 변경을 보존하세요. "
             "최종 JSON을 워커가 자동으로 제출합니다. MCP run_submit 또는 CLI run submit을 추가 호출하지 마세요. "
             "최종 응답은 run_id, result(결과), evidence(실제로 확인한 근거), "
@@ -75,7 +75,7 @@ def launch_prompt(run):
 
 
 def review_prompt(run):
-    return (f"오케스트레이터로서 하위 실행 {run['id']}의 결과를 독립 검증하세요. "
+    return (f"현재 역할은 워크보드 PO이며 이번 배정은 일괄 검증입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/po.md를 먼저 읽으세요. 하위 실행 {run['id']}의 결과를 독립 검증하세요. "
             "인수조건과 실제 근거를 확인하고, 부족하면 수정 지시와 함께 반려하세요. "
             "자신이 맡긴 이 실행만 검증하며 전체 완료는 사용자에게 남깁니다. "
             "워커가 최종 JSON의 판정을 자동 기록합니다. MCP run_review 또는 CLI run review를 추가 호출하지 마세요. "
