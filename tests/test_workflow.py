@@ -341,6 +341,38 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.store.task(card["id"])["status"], "done")
         self.assertFalse(worker.pending(self.store))
 
+    def test_grade_on_legacy_cards_uses_planning_scope_and_revisions(self):
+        root = self.task("카드의 API 경계를 결정")
+        stored = json.loads(self.store.one("SELECT body FROM tasks WHERE id=?", root)["body"])
+        del stored["grade"]
+        self.store.db.execute("UPDATE tasks SET body=? WHERE id=?", (json.dumps(stored), root))
+        self.assertEqual(self.call("task.show", id=root)["grade"], "")
+        self.assertEqual(self.call("task.edit", id=root, why="합의한 목적")["grade"], "")
+
+        plan = self.start(root, "plan")
+        grade = self.call("task.edit", actor=plan["id"], id=root, expected_revision=2, grade="A")
+        self.assertEqual((grade["grade"], grade["revision"]), ("A", 3))
+        with self.assertRaises(BoardError) as stale:
+            self.call("task.edit", actor=plan["id"], id=root, expected_revision=2, grade="B")
+        self.assertEqual(stale.exception.code, "stale_revision")
+        with self.assertRaises(BoardError) as invalid:
+            self.call("task.edit", id=root, expected_revision=3, grade="E")
+        self.assertEqual(invalid.exception.code, "invalid")
+        other = self.task("별도 카드")
+        with self.assertRaises(BoardError) as forbidden:
+            self.call("task.edit", actor=plan["id"], id=other, grade="D")
+        self.assertEqual(forbidden.exception.code, "forbidden")
+        self.assertEqual(self.call("task.show", actor=plan["id"], id=root)["revision"], 3)
+
+        run = self.start(root, "manual")
+        self.assertEqual(run["snapshot"]["task"]["grade"], "A")
+        self.assertEqual(self.call("task.edit", id=root, expected_revision=3, grade="")["grade"], "")
+        self.submit(run)
+        self.verify(run)
+        with self.assertRaises(BoardError):
+            self.call("task.edit", id=root, expected_revision=4, grade="C")
+        self.assertEqual(self.call("run.show", id=run["id"])["snapshot"]["task"]["grade"], "A")
+
     def test_plan_scope_and_frozen_project_and_parent_revisions(self):
         root = self.task("기획")
         plan = self.start(root, "plan")

@@ -3,7 +3,8 @@ from pathlib import Path
 from .db import BoardError, dump, now, require, uid
 
 TEXT_FIELDS = ("title", "instruction", "why", "what", "spec", "decisions", "acceptance")
-FIELDS = (*TEXT_FIELDS, "links")
+GRADES = ("", "A", "B", "C", "D")
+FIELDS = (*TEXT_FIELDS, "links", "grade")
 
 
 def text(value, name):
@@ -56,9 +57,13 @@ def body(fields, original=None):
         raise BoardError("알 수 없는 카드 필드: " + ", ".join(sorted(unknown)))
     data = {k: original[k] if original else "" for k in TEXT_FIELDS}
     data["links"] = original["links"] if original else []
+    data["grade"] = original["grade"] if original else ""
     for k, v in fields.items():
         if k == "links":
             data[k] = links(v)
+        elif k == "grade":
+            require(v in GRADES, "작업 등급은 A, B, C, D 또는 미지정이어야 합니다.", "invalid")
+            data[k] = v
         else:
             require(isinstance(v, str), f"{k} 필드는 문자열이어야 합니다.", "invalid")
             data[k] = v.strip()

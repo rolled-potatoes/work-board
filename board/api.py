@@ -68,7 +68,8 @@ OPERATIONS = {
 LISTS = {"after", "links", "result_links", "work_paths", "worktrees"}
 READS = {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
-         "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
+         "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
+         "grade": list(cards.GRADES)}
 
 
 def schema(name):
