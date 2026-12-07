@@ -92,7 +92,7 @@ async function exchange(paseo, q) {
     !actual ||
     agent.id !== q.agent_id ||
     (expectedWorkspace && agent.workspaceId !== expectedWorkspace) ||
-    agent.metadata?.["workboard.run"] !== q.run_id
+    (q.op !== "decision" && agent.metadata?.["workboard.run"] !== q.run_id)
   ) {
     throw new Error("Paseo 에이전트의 실제 실행 연결이 일치하지 않습니다.");
   }
@@ -105,7 +105,15 @@ async function exchange(paseo, q) {
     agent_id: agent.id,
     chat_url: `paseo://h/${encodeURIComponent(agent.address.serverId)}/agent/${encodeURIComponent(agent.id)}`,
   };
-  if (q.op === "archive") {
+  if (q.op === "decision") {
+    if (reply.chat_url !== q.chat_url || agent.archivedAt || agent.status === "closed")
+      throw new Error("등록된 기존 PO 대화의 주소와 사용 가능 상태를 확인하세요.");
+    await agent.send(q.prompt, {
+      messageId: q.message_id,
+      activeTurnBehavior: "queue",
+    });
+    reply.delivered = true;
+  } else if (q.op === "archive") {
     if (reply.chat_url !== q.chat_url)
       throw new Error("이 실행에 기록된 Paseo 호스트와 대화 주소가 다릅니다.");
     if (!agent.archivedAt && (agent.activeTurn || agent.pendingPermissions?.length || agent.status === "running"))

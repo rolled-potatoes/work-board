@@ -87,7 +87,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 3:
+        if version != 4:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -98,8 +98,11 @@ class Store:
                     self.db.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
                 if version in (0, 1, 2):
                     self.db.execute(PROJECT_FOLDERS)
-                    self.db.execute("PRAGMA user_version=3")
-                elif version != 3:
+                if version in (0, 1, 2, 3):
+                    from .decisions import SCHEMA as DECISIONS_SCHEMA
+                    self.db.execute(DECISIONS_SCHEMA)
+                    self.db.execute("PRAGMA user_version=4")
+                elif version != 4:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):

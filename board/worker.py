@@ -9,8 +9,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import workflow
-from .db import BoardError, Store, dump, require
+from . import decisions, workflow
+from .db import BoardError, Store, dump, now, require
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = ROOT / "workboard"
@@ -24,7 +24,8 @@ ELIGIBLE_JOBS = """FROM jobs j JOIN runs t ON t.id=j.target_id
 
 
 def pending(s):
-    return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " LIMIT 1"))
+    return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " LIMIT 1") or
+                s.one("SELECT 1 FROM decisions WHERE delivery='queued' LIMIT 1"))
 
 
 def lock_worker(s):
@@ -204,6 +205,19 @@ def deliver(path, job):
                              (str(e)[:1500], time.time() + delay, job["id"]))
 
 
+def deliver_decision(s, id):
+    request = decisions.request_for(decisions.show(s, id))
+    try:
+        reply = exchange("paseo", request)
+        require(reply.get("chat_url") == request["chat_url"] and reply.get("delivered") is True,
+                "기존 PO 대화의 전달 확인을 받지 못했습니다.")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error=? WHERE id=?",
+                     (str(e)[:1500], id))
+        return
+    s.db.execute("UPDATE decisions SET delivery='delivered',delivered_at=? WHERE id=?", (now(), id))
+
+
 def due_jobs(s):
     # One review turn at a time in each coordinator chat. Other chats are independent.
     return s.rows("SELECT j.* " + ELIGIBLE_JOBS + """ AND j.next_at<=?
@@ -232,9 +246,12 @@ def work(s, fd=None):
                         fd = None
                         return
                     jobs = due_jobs(s)
+                    queued = s.one("SELECT id FROM decisions WHERE delivery='queued' ORDER BY rowid LIMIT 1")
+                if queued:
+                    deliver_decision(s, queued["id"])
                 if jobs:
                     list(pool.map(lambda j: deliver(s.path, j), jobs))
-                else:
+                elif not queued:
                     time.sleep(1)
     finally:
         if fd is not None:

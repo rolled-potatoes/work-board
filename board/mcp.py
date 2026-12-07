@@ -28,6 +28,10 @@ DESCRIPTIONS = {
     "run.list": "Read this card's execution history.", "run.submit": "Submit the assigned result and evidence.",
     "run.review": "Accept with verification evidence or reject with a reason, as delegator.",
     "run.resume": "Wake delivery for an existing run, retaining its IDs.",
+    "decision.register": "PO: explicitly record a question that needs user approval. Reuse request_id on retry.",
+    "decision.list": "List questions and their saved decisions across the board.",
+    "decision.answer": "Save exactly one registered choice or a nonblank answer.",
+    "decision.retry": "Resend the saved answer to its original PO conversation.",
 }
 
 

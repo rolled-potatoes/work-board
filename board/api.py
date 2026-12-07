@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, cleanup, deletion, workflow
+from . import cards, cleanup, decisions, deletion, workflow
 from .db import BoardError, now, require
 
 
@@ -64,8 +64,13 @@ OPERATIONS = {
     "run.submit": (("id", "result", "evidence"), ("result_links",), workflow.submit),
     "run.review": (("id", "decision", "note"), (), workflow.review),
     "run.resume": (("id",), (), resume),
+    "decision.register": (("request_id", "task_id", "question", "impact", "recommendation", "po_chat_url", "options"),
+                          ("run_id",), decisions.register),
+    "decision.list": ((), (), decisions.list_all),
+    "decision.answer": (("id",), ("choice", "answer"), decisions.answer),
+    "decision.retry": (("id",), (), decisions.retry),
 }
-LISTS = {"after", "links", "result_links", "work_paths", "worktrees"}
+LISTS = {"after", "links", "result_links", "work_paths", "worktrees", "options"}
 READS = {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"]}
@@ -122,6 +127,9 @@ def authorize(s, actor, name, args):
         return
     if name == "run.show" and in_scope(s.run(args["id"])["task_id"]):
         return
+    if name == "decision.register" and run["mode"] in ("plan", "batch"):
+        if run["executor"] == "paseo" and in_scope(args["task_id"]) and run["chat_url"] == args["po_chat_url"]:
+            return
     if name == "run.submit" and args["id"] == actor and run["mode"] == "delegate":
         return
     if name == "run.review" and run["mode"] == "batch" and s.run(args["id"])["batch_id"] == actor:

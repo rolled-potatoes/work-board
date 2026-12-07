@@ -28,6 +28,9 @@ export const rpc = defineRpc({
       "run.submit",
       "run.review",
       "run.resume",
+      "decision.list",
+      "decision.answer",
+      "decision.retry",
     ]),
     args: z.record(
       z.string(),
@@ -104,3 +107,22 @@ export type Detail = z.infer<typeof detail>;
 export const cleanupCandidates = z.array(z.object({
   path: z.string(), shared: z.array(z.object({ id: z.string(), title: z.string() })),
 }));
+
+export const userDecision = z.object({
+  id: z.string(),
+  context: z.object({
+    project_id: z.string(),
+    project_title: z.string(),
+    task_id: z.string(),
+    task_title: z.string(),
+    task_revision: z.number(),
+    run_id: z.string().nullable(),
+  }),
+  question: z.string(),
+  impact: z.string(),
+  options: z.array(z.string()),
+  recommendation: z.string(),
+  answer: z.string().nullable(),
+  delivery: z.enum(["queued", "failed", "delivered"]).nullable(),
+  delivery_error: z.string().nullable(),
+});
