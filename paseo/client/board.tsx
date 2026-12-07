@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, Text, View, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, Text, View, type PressableProps, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
 import {
   copyText,
   ExternalLink,
@@ -64,6 +64,11 @@ const split = (str: string) =>
     .split("\n")
     .map((v) => v.trim())
     .filter(Boolean);
+type Stage = Card["status"];
+const stageOrder = Object.keys(stages) as Stage[];
+const minLaneWidth = 176;
+const laneGap = 10;
+
 const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
 type Visit = { id: string; x: number; y: number; expandedRun: string; sections?: Record<string, boolean> };
@@ -86,6 +91,20 @@ function ReadingScroll({ page, horizontal, ...props }: ScrollViewProps & { page:
   );
 }
 
+function DetailPressable({ focusColor, style, ...props }: PressableProps & { focusColor?: string }) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <Pressable {...props}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      style={(state) => [
+        typeof style === "function" ? style(state) : style,
+        focused && !props.disabled && { outlineColor: focusColor, outlineStyle: "solid", outlineWidth: 2, outlineOffset: 2 },
+      ]}
+    />
+  );
+}
+
 function activeRun(task: Detail) {
   return task.runs.find((r) => r.mode !== "plan" && ["queued", "working", "review"].includes(r.state));
 }
@@ -93,6 +112,11 @@ function activeRun(task: Detail) {
 export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const call = useRpc(rpc),
     c = theme.colors;
+  const [boardWidth, setBoardWidth] = useState(0);
+  const [laneViewportWidth, setLaneViewportWidth] = useState(0);
+  const compact = layout.compact || (boardWidth > 0 && boardWidth < 640);
+  const boardPadding = compact ? 12 : 22;
+  const [stage, setStage] = useState<Stage>("todo");
   const [archived, setArchived] = useState(false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(""),
@@ -139,6 +163,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
   const [msg, notice] = useState(""),
+    [actionError, setActionError] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [result, setResult] = useState(""),
@@ -154,15 +179,19 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const trail = useRef<Visit[]>([]);
   const selected = useRef(""),
     editVersion = useRef(false);
+  const reportError = useCallback((reason: unknown) => {
+    notice("");
+    setActionError(String(reason));
+  }, []);
   const openChat = useCallback(
     (agentId: string) => {
       if (!navigation) {
-        notice("이 클라이언트에서 담당 대화를 열 수 없습니다.");
+        reportError("이 클라이언트에서 담당 대화를 열 수 없습니다.");
         return;
       }
       navigation.openAgent({ agentId, serverId: host.id, focusHost: true });
     },
-    [navigation, host.id],
+    [navigation, host.id, reportError],
   );
 
   useEffect(() => {
@@ -182,7 +211,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         const readDetail = async (id: string) => detail.parse(await call({ op: "task.show", args: { id } }));
         const [d, parent] = await Promise.all([
           item ? readDetail(item.id) : null,
-          item?.parent_id && !layout.compact ? readDetail(item.parent_id) : null,
+          item?.parent_id && !compact ? readDetail(item.parent_id) : null,
         ]);
         if (!alive || g !== generation.current) return;
         setProjects(ps);
@@ -227,18 +256,19 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat, archived, layout.compact]);
+  }, [call, pid, tid, nonce, openChat, archived, compact]);
 
   async function act(fn: () => Promise<void>, success = "저장했습니다.") {
     if (lock.current) return;
     lock.current = true;
+    setActionError("");
     setBusy(true);
     try {
       await fn();
       notice(success);
       reload((n) => n + 1);
     } catch (e) {
-      notice(String(e));
+      reportError(e);
     } finally {
       lock.current = false;
       setBusy(false);
@@ -246,7 +276,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   }
   function openCard(id: string) {
     if (id === tid) return;
-    if (!tid || layout.compact) trail.current.push({ ...page, expandedRun, sections: { ...sections, actions: false } });
+    if (!tid || compact) trail.current.push({ ...page, expandedRun, sections: { ...sections, actions: false } });
     selectPage(visit(id));
   }
   function back() {
@@ -272,43 +302,62 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     setCleanup(null);
     setExpandedRun(next.expandedRun);
     notice("");
+    setActionError("");
   }
   function button(
     label: string,
     fn: () => void,
-    key = label,
-    expanded?: boolean,
-    disabled = busy,
+    { key = label, expanded, disabled = busy, tone = "secondary", maxLines }: {
+      key?: string;
+      expanded?: boolean;
+      disabled?: boolean;
+      tone?: "secondary" | "primary" | "danger";
+      maxLines?: number;
+    } = {},
   ) {
+    const primary = tone === "primary";
+    const danger = tone === "danger";
+    const detailColor = primary && !disabled ? c.accentForeground : disabled ? c.foregroundMuted : danger ? c.statusDanger : c.foreground;
+    const Control = tid ? DetailPressable : Pressable;
     return (
-      <Pressable
+      <Control
         key={key}
+        {...(tid ? { focusColor: c.accent } : {})}
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ disabled, expanded }}
         disabled={disabled}
         onPress={fn}
-        style={{
+        style={({ pressed }) => ({
           alignSelf: "flex-start",
-          paddingVertical: 6,
+          paddingVertical: tid ? 8 : 6,
           paddingHorizontal: 10,
           borderWidth: 1,
-          borderColor: c.border,
+          borderColor: tid && !disabled ? (primary ? c.accent : danger ? c.statusDanger : c.border) : c.border,
           borderRadius: 6,
-        }}
+          ...(tid ? {
+            maxWidth: "100%",
+            minHeight: 36,
+            justifyContent: "center",
+            backgroundColor: primary && !disabled ? c.accent : pressed ? c.surface2 : c.surface0,
+            opacity: pressed && primary ? 0.84 : 1,
+          } : {}),
+        })}
       >
-        <Text style={{ color: c.foreground }}>{label}</Text>
-      </Pressable>
+        <Text numberOfLines={maxLines} style={tid ? { color: detailColor, fontSize: 13, lineHeight: 18, fontWeight: primary ? "700" : "500" }
+          : { color: c.foreground }}>{label}</Text>
+      </Control>
     );
   }
-  function disclosure(key: string, label: string) {
+  function disclosure(key: string, label: string, maxLines?: number) {
     return button(label, () => setSections((current) => ({ ...current, [key]: !current[key] })),
-      key, Boolean(sections[key]));
+      { key, expanded: Boolean(sections[key]), maxLines });
   }
   const line = (v: string, bold = false) => (
     <Text
       selectable
-      style={{ color: c.foreground, fontWeight: bold ? "700" : "400" }}
+      style={{ color: c.foreground, fontWeight: bold ? "700" : "400",
+        ...(tid ? { fontSize: 14, lineHeight: 21, flexShrink: 1 } : {}) }}
     >
       {v}
     </Text>
@@ -321,8 +370,8 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     showLabel = true,
   ) {
     return (
-      <View key={label} style={{ gap: 3 }}>
-        {showLabel && line(label)}
+      <View key={label} style={{ gap: tid ? 6 : 3, minWidth: 0 }}>
+        {showLabel && (tid ? <Text style={fieldLabel}>{label}</Text> : line(label))}
         <TextInput
           accessibilityLabel={label}
           value={value}
@@ -334,7 +383,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             borderColor: c.border,
             borderRadius: 5,
             padding: 7,
-            minHeight: multi ? 52 : 36,
+            minHeight: multi ? (tid ? 68 : 52) : 36,
+            ...(tid ? { backgroundColor: c.surface0, fontSize: 14, lineHeight: 20, padding: 9,
+              textAlignVertical: multi ? "top" : "center" } : {}),
           }}
         />
       </View>
@@ -348,9 +399,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     borderRadius: 8,
     gap: 8,
   };
-  const gridRow = { flexDirection: "row", gap: 6 } as const;
-  const projectCell = { ...box, width: 140 };
-  const stageCell = { ...box, width: 200 };
+  const detailCard = { ...box, minWidth: 0, backgroundColor: c.surface0, padding: compact ? 12 : 16, gap: 12 } as const;
+  const panelSurface = { borderWidth: 1, borderColor: c.border, borderRadius: 8, backgroundColor: c.surface1 };
+  const contextPanel = { ...panelSurface, minWidth: 0, padding: 12, gap: 10 };
+  const sectionTitle = { color: c.foreground, fontSize: 15, lineHeight: 21, fontWeight: "700" } as const;
+  const fieldLabel = { color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontWeight: "600" } as const;
+  function heading(label: string) {
+    return <Text accessibilityRole="header" style={sectionTitle}>{label}</Text>;
+  }
   function completedToggle(scope: string, label: string, count: number) {
     const expanded = expandedCompleted.has(scope);
     return button(
@@ -362,8 +418,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           else next.add(scope);
           return next;
         }),
-      scope,
-      expanded,
+      { key: scope, expanded },
     );
   }
   function deleteControl(
@@ -372,12 +427,12 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     remove: () => Promise<void>,
   ) {
     if (confirmDelete !== item.id) {
-      return button(kind + " 삭제", () => setConfirmDelete(item.id));
+      return button(kind + " 삭제", () => setConfirmDelete(item.id), { tone: "danger" });
     }
     const scope =
       kind === "프로젝트" ? "프로젝트와 소속 카드" : "카드와 하위 카드";
     return (
-      <View style={{ gap: 6 }}>
+      <View style={tid ? { ...detailCard, borderColor: c.statusDanger } : { gap: 6 }}>
         {line("‘" + item.title + "’ " + scope + ", 실행 기록을 삭제할까요?")}
         {item.parent_id &&
           line(
@@ -387,6 +442,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           {button(
             "삭제 확인",
             () => void act(remove, kind + "를 삭제했습니다."),
+            { tone: "danger" },
           )}
           {button("삭제 취소", () => setConfirmDelete(""))}
         </View>
@@ -410,15 +466,17 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     });
   function resource(url: string, index: number) {
     return /^https?:\/\//i.test(url) ? (
-      <ExternalLink key={index} href={url} onError={(e) => notice(String(e))}>
-        {url}
-      </ExternalLink>
+      <View key={index} style={{ minWidth: 0, alignSelf: "stretch" }}>
+        <ExternalLink href={url} accessibilityLabel={url} onError={reportError}>
+          {url}
+        </ExternalLink>
+      </View>
     ) : (
       <View key={index}>
         {line(url)}
         {button(
           "경로 복사",
-          () => void copyText(url).catch((e) => notice(String(e))),
+          () => void copyText(url).catch(reportError),
         )}
       </View>
     );
@@ -460,18 +518,34 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     if (!t) return null;
     const folded = t.parent_id && (key === "spec" || key === "decisions");
     const label = folded ? (key === "spec" ? "상세 명세" : "결정 이유") : names[key];
-    return <View key={key}>
+    if (t.status === "done" && (key === "title" || key === "links")) return null;
+    return <View key={key} style={{ gap: 6 }}>
       {folded && disclosure(key, label)}
       {(!folded || sections[key]) && (t.status === "done"
-        ? line((folded ? "" : label + " · ") + t[key])
+        ? <>{!folded && <Text style={fieldLabel}>{label}</Text>}{line(String(t[key] || "—"))}</>
         : field(label, draft[key], (value) => setDraft((d) => ({ ...d, [key]: value })), key !== "title", !folded))}
     </View>;
   }
   const chosenProject = projects.find((p) => p.id === pid);
   const completedChildren =
     t?.children.filter((child) => child.status === "done") ?? [];
-  const childButton = (ch: Card) =>
-    button(ch.title + " · " + stages[ch.status] + " · " + gradeLabel(ch.grade), () => openCard(ch.id), ch.id);
+  const childButton = (ch: Card) => (
+    <DetailPressable key={ch.id} focusColor={c.accent} accessibilityRole="button"
+      accessibilityLabel={ch.title + " · " + stages[ch.status] + " · " + gradeLabel(ch.grade)}
+      accessibilityState={{ selected: ch.id === tid, disabled: busy }} disabled={busy}
+      onPress={() => openCard(ch.id)}
+      style={({ pressed }) => ({
+        ...detailCard, padding: 10, gap: 5,
+        backgroundColor: pressed ? c.surface2 : c.surface0,
+        borderColor: ch.id === tid ? c.accent : c.border,
+      })}>
+      <Text numberOfLines={2} style={sectionTitle}>{ch.title}</Text>
+      <View style={row}>
+        {statusBadge(ch.status)}
+        <Text style={{ ...metadata, ...pill }}>{gradeLabel(ch.grade)}</Text>
+      </View>
+    </DetailPressable>
+  );
   const peers = t
     ? cards.filter((v) => v.project_id === t.project_id && v.id !== t.id && v.parent_id === t.parent_id)
     : [];
@@ -485,11 +559,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         setDeps((ids) =>
           ids.includes(v.id) ? ids.filter((id) => id !== v.id) : [...ids, v.id],
         ),
-      v.id,
+      { key: v.id },
     );
   const taskProjectId = t?.project_id ?? cards.find((item) => item.id === tid)?.project_id;
   const taskProject = projects.find((p) => p.id === taskProjectId);
-  const desktop = Boolean(tid) && !layout.compact;
+  const desktop = Boolean(tid) && !compact;
   const entry = cards.find((v) => v.id === tid);
   const parent = parentDetail?.id === (entry?.parent_id ?? tid) ? parentDetail : null;
   const parentRun = parent && activeRun(parent);
@@ -502,6 +576,113 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const delegateAvailable = t && !archived && !t.children.length && t.status !== "done" && !active
     && t.owner !== "human" && executable(t) && dependenciesDone(t)
     && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
+  const { lanes, childrenByParent, projectTitles, completedByProject } = useMemo(() => {
+    const lanes: Record<Stage, Card[]> = {
+      todo: [], planning: [], ready: [], running: [], review: [], done: [],
+    };
+    const childrenByParent = new Map<string, Card[]>();
+    const completedByProject = new Map<string, Card[]>();
+    const visibleProjects = projects.filter((p) => !pid || p.id === pid);
+    const projectTitles = new Map(visibleProjects.map((p) => [p.id, p.title]));
+    for (const item of cards) {
+      if (!projectTitles.has(item.project_id)) continue;
+      if (item.parent_id) {
+        const siblings = childrenByParent.get(item.parent_id) ?? [];
+        siblings.push(item);
+        childrenByParent.set(item.parent_id, siblings);
+      } else {
+        lanes[item.status].push(item);
+        if (item.status === "done") {
+          const completed = completedByProject.get(item.project_id) ?? [];
+          completed.push(item);
+          completedByProject.set(item.project_id, completed);
+        }
+      }
+    }
+    return { lanes, childrenByParent, projectTitles, completedByProject };
+  }, [cards, projects, pid]);
+  const laneWidth = Math.max(minLaneWidth,
+    Math.floor((laneViewportWidth - (stageOrder.length - 1) * laneGap) / stageOrder.length));
+  const stageColor: Record<Stage, string> = {
+    todo: c.foregroundMuted,
+    planning: c.accent,
+    ready: c.foregroundMuted,
+    running: c.accent,
+    review: c.statusWarning,
+    done: c.statusSuccess,
+  };
+  const metadata = { color: c.foregroundMuted, fontSize: 12 };
+  const pill = { backgroundColor: c.surface2, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5 };
+  const stageLabel = (key: Stage) => stages[key] + " " + lanes[key].length + "개";
+  const statusDot = (key: Stage) => (
+    <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: stageColor[key] }} />
+  );
+  function statusBadge(status: Stage) {
+    return (
+      <View style={{ ...pill, flexDirection: "row", alignItems: "center", gap: 5 }}>
+        {statusDot(status)}
+        <Text style={metadata}>{stages[status]}</Text>
+      </View>
+    );
+  }
+  function boardCard(task: Card) {
+    const children = childrenByParent.get(task.id) ?? [];
+    return (
+      <View key={task.id} style={{ ...box, padding: 0, gap: 0, backgroundColor: c.surface0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={task.title}
+          accessibilityHint="카드 상세 및 실행 이력 열기"
+          disabled={busy}
+          onPress={() => openCard(task.id)}
+          style={({ pressed }) => ({ padding: 11, gap: 7, backgroundColor: pressed ? c.surface2 : c.surface0, borderRadius: 8 })}
+        >
+          {!pid && <Text style={metadata}>{projectTitles.get(task.project_id)}</Text>}
+          <Text style={{ color: c.foreground, fontSize: 15, lineHeight: 22, fontWeight: "700" }}>
+            {task.title}
+          </Text>
+          <View style={{ ...row, alignItems: "center" }}>
+            {statusBadge(task.status)}
+            <Text style={{ ...metadata, ...pill }}>{gradeLabel(task.grade)}</Text>
+          </View>
+          {children.length > 0 && (
+            <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 완료"}</Text>
+          )}
+          <Text style={metadata}>카드 상세 열기 ›</Text>
+        </Pressable>
+        {children.map((child) => (
+          <Pressable key={child.id} accessibilityRole="button" disabled={busy} onPress={() => openCard(child.id)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 11, paddingVertical: 9, gap: 4, borderTopWidth: 1, borderColor: c.border,
+              backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
+            })}>
+            <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
+            <Text style={metadata}>{stages[child.status] + " · " + gradeLabel(child.grade)}</Text>
+          </Pressable>
+        ))}
+      </View>
+    );
+  }
+  function lane(key: Stage) {
+    const group = lanes[key];
+    return (
+      <View key={key} style={{ ...box, width: compact ? undefined : laneWidth, padding: 9, gap: 8, backgroundColor: c.surface1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
+          {statusDot(key)}
+          <Text accessibilityRole="header" accessibilityLabel={stageLabel(key)}
+            style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
+          <Text accessible={false} style={{ ...metadata, ...pill, fontVariant: ["tabular-nums"] }}>{group.length}</Text>
+        </View>
+        {!group.length && <Text style={{ ...metadata, padding: 8 }}>카드 없음</Text>}
+        {key === "done" ? Array.from(completedByProject, ([projectId, completed]) => (
+          <View key={projectId} style={{ gap: 8 }}>
+            {completedToggle(projectId, pid ? "완료 카드" : projectTitles.get(projectId) + " 완료 카드", completed.length)}
+            {expandedCompleted.has(projectId) && completed.map(boardCard)}
+          </View>
+        )) : group.map(boardCard)}
+      </View>
+    );
+  }
   const body = <>
       {!tid && <>
       {line(chosenProject?.title ?? "전체 프로젝트", true)}
@@ -514,7 +695,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               setPid(p.id);
               choose("");
             },
-            p.id,
+            { key: p.id },
           ),
         )}
         {button(archived ? "활성 프로젝트 보기" : "보관된 프로젝트", () => {
@@ -579,11 +760,37 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {chosenProject && line("프로젝트 폴더 · " + (chosenProject.cwd || "전용 작업 폴더"))}
       {chosenProject?.work_paths.map((path) => <View key={path}>{line("작업 폴더 · " + path)}</View>)}
       </>}
-      {Boolean(error || msg) && line(error || msg)}
-      {mobileParent && layout.compact && <View style={{ gap: 6 }}>
-        {disclosure("parent", mobileParent.title)}
-        {sections.parent && <View style={box}>
-          {line("목표", true)}
+      {!tid && Boolean(error || actionError || msg) && line(error || actionError || msg)}
+      {t && (
+        <View style={detailCard}>
+          <View style={{ ...row, alignItems: "center" }}>
+            {statusBadge(t.status)}
+            <Text style={{ ...metadata, ...pill }}>{gradeLabel(t.grade)}</Text>
+            <Text style={metadata}>
+              {"본문 v" + revision + (revision === t.revision ? "" : " · 새 판본 v" + t.revision)}
+            </Text>
+          </View>
+          <Text accessibilityRole="header" selectable
+            style={{ color: c.foreground, fontSize: compact ? 22 : 24, lineHeight: compact ? 30 : 32, fontWeight: "700" }}>
+            {t.title}
+          </Text>
+          <View style={{ ...row, alignItems: "center" }}>
+            <Text selectable style={{ ...metadata, flexShrink: 1 }}>{"카드 ID · " + t.id}</Text>
+            {button("ID 복사", () => void copyText(t.id)
+              .then(() => {
+                setActionError("");
+                notice("카드 ID를 복사했습니다.");
+              })
+              .catch(reportError))}
+            {desktop && delegateAvailable && button("개별 위임", () => start("delegate"))}
+          </View>
+        </View>
+      )}
+      {mobileParent && compact && <View style={contextPanel}>
+        {heading("상위 카드")}
+        {disclosure("parent", mobileParent.title, 2)}
+        {sections.parent && <View style={detailCard}>
+          {heading("목표")}
           {line(mobileParent.what || mobileParent.instruction || "미입력")}
           {!!mobileParent.why && line(mobileParent.why)}
           {line("인수조건", true)}
@@ -599,89 +806,67 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           setNewTitle("");
         })}
       {newCard && (
-        <View style={box}>
+        <View style={tid ? detailCard : box}>
           {line("소속 프로젝트 · " + (projects.find((p) => p.id === newProject)?.title ?? "선택하세요"))}
           {!tid && <View style={row}>
-            {projects.map((p) => button((newProject === p.id ? "✓ " : "") + p.title, () => setNewProject(p.id), p.id))}
+            {projects.map((p) => button((newProject === p.id ? "✓ " : "") + p.title, () => setNewProject(p.id), { key: p.id }))}
           </View>}
           {field("새 카드 제목", newTitle, setNewTitle)}
-          {button("카드 추가", createCard, "create", undefined, busy || !newTitle.trim() || !projects.some((p) => p.id === newProject))}
+          {button("카드 추가", createCard, {
+            key: "create", disabled: busy || !newTitle.trim() || !projects.some((p) => p.id === newProject),
+          })}
         </View>
       )}
-      {!tid && (
-        <ReadingScroll page={page} horizontal>
-          <View style={{ gap: 6 }}>
-            <View style={gridRow}>
-              <View style={projectCell}>{line("프로젝트", true)}</View>
-              {Object.entries(stages).map(([key, label]) =>
-                <View key={key} style={stageCell}>{line(label, true)}</View>)}
-            </View>
-            {projects.filter((p) => !pid || p.id === pid).map((p) => (
-              <View key={p.id} style={gridRow}>
-                <View style={projectCell}>{line(p.title, true)}</View>
-                {Object.keys(stages).map((key) => {
-                  const group = cards.filter((x) => x.project_id === p.id && !x.parent_id && x.status === key);
-                  return <View key={key} style={stageCell}>
-                    {key === "done" && group.length > 0 && completedToggle(p.id, "완료 카드", group.length)}
-                    {(key !== "done" || expandedCompleted.has(p.id)) && group.map((task) => {
-                      const children = cards.filter((child) => child.parent_id === task.id);
-                      return <View key={task.id} style={box}>
-                        {button(task.title, () => openCard(task.id), task.id)}
-                        {line(gradeLabel(task.grade))}
-                        {children.length > 0 && line("하위 " + children.filter((ch) => ch.status === "done").length + "/" + children.length + " 완료")}
-                        {children.map((ch) => <Pressable key={ch.id} accessibilityRole="button"
-                          accessibilityLabel={ch.title + " · " + gradeLabel(ch.grade)} disabled={busy} onPress={() => openCard(ch.id)}>
-                          {line(stages[ch.status] + " · " + ch.title)}
-                          {line(gradeLabel(ch.grade))}
-                        </Pressable>)}
-                      </View>;
-                    })}
-                  </View>;
-                })}
-              </View>
-            ))}
+      {!tid && (compact ? (
+        <View style={{ gap: 10 }}>
+          <View accessibilityLabel="카드 상태" style={{ ...row, alignItems: "stretch" }}>
+            {stageOrder.map((key) => {
+              const selected = stage === key;
+              return (
+                <Pressable key={key} accessibilityRole="button" accessibilityLabel={stageLabel(key)}
+                  accessibilityState={{ selected }} aria-pressed={selected} onPress={() => setStage(key)}
+                  style={{ ...pill, flexGrow: 1, flexBasis: 94, minHeight: 40, justifyContent: "center",
+                    alignItems: "center", borderWidth: 1, borderColor: selected ? c.accent : c.border,
+                    backgroundColor: selected ? c.accent : c.surface0 }}>
+                  <Text style={{ color: selected ? c.accentForeground : c.foreground, fontWeight: selected ? "700" : "500" }}>
+                    {stages[key] + " " + lanes[key].length}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
+          {lane(stage)}
+        </View>
+      ) : (
+        <ReadingScroll page={page} horizontal
+          onLayout={({ nativeEvent }) => setLaneViewportWidth(nativeEvent.layout.width)}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "flex-start", gap: laneGap }}>
+          {stageOrder.map(lane)}
         </ReadingScroll>
-      )}
+      ))}
       {t && (
         <View style={{ gap: 12 }}>
-          {!desktop && line(t.title + " · " + stages[t.status], true)}
-          {desktop && !t.parent_id && <View style={box}>
-            {line(names.spec, true)}{line(t.spec || "—")}
-            {line(names.decisions, true)}{line(t.decisions || "—")}
-          </View>}
-          <View style={row}>
-            {line("카드 ID · " + t.id)}
-            {button(
-              "ID 복사",
-              () =>
-                void copyText(t.id)
-                  .then(() => notice("카드 ID를 복사했습니다."))
-                  .catch((e) => notice(String(e))),
-            )}
-          </View>
-          {line(
-            "본문 v" +
-              revision +
-              (revision === t.revision ? "" : " · 새 판본 v" + t.revision),
-          )}
-          {line(gradeLabel(t.grade), true)}
-          <View style={box}>
+          <View style={detailCard}>
+            {heading(t.status === "done" ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
             {t.status !== "done" && (
               <View accessibilityRole="radiogroup" accessibilityLabel="작업 등급" style={{ gap: 6 }}>
-                {line("작업 등급 선택")}
+                <Text style={fieldLabel}>작업 등급 선택</Text>
                 <View style={row}>
                   {grades.map((grade) => {
                     const checked = draft.grade === grade;
                     return (
-                      <Pressable key={grade} accessibilityRole="radio" accessibilityLabel={grade || "미지정"}
+                      <DetailPressable key={grade} focusColor={c.accent} accessibilityRole="radio" accessibilityLabel={grade || "미지정"}
                         aria-checked={checked}
                         accessibilityState={{ checked, disabled: busy }} disabled={busy}
                         onPress={() => setDraft((current) => ({ ...current, grade }))}
-                        style={{ paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: c.border, borderRadius: 6 }}>
+                        style={({ pressed }) => ({
+                          minHeight: 36, justifyContent: "center", paddingVertical: 6, paddingHorizontal: 10,
+                          borderWidth: 1, borderColor: checked ? c.accent : c.border, borderRadius: 6,
+                          backgroundColor: checked || pressed ? c.surface2 : c.surface0,
+                        })}>
                         {line((checked ? "✓ " : "") + (grade || "미지정"), checked)}
-                      </Pressable>
+                      </DetailPressable>
                     );
                   })}
                 </View>
@@ -708,8 +893,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                       await call({ op: "task.edit", args });
                       editVersion.current = true;
                     }),
+                  { tone: "primary" },
                 )}
                 {button("저장된 본문 다시 읽기", () => {
+                  setActionError("");
+                  notice("");
                   editVersion.current = true;
                   reload((n) => n + 1);
                 })}
@@ -721,17 +909,17 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 const trees = cleanupCandidates.parse(await call({ op: "task.cleanupPreview", args: { id: t.id } }));
                 setCleanup({ id: t.id, trees, selected: [] });
               }, ""))
-            : <View style={box}>
-                {line("세션 보관 및 워크트리 정리", true)}
+            : <View style={detailCard}>
+                {heading("세션 보관 및 워크트리 정리")}
                 {!cleanup.trees.length && line("결과 파일에서 찾은 워크트리가 없습니다.")}
                 {cleanup.trees.map((tree) => {
                   const checked = cleanup.selected.includes(tree.path);
                   return <View key={tree.path}>
-                    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} disabled={busy}
+                    <DetailPressable focusColor={c.accent} accessibilityRole="checkbox" accessibilityState={{ checked }} disabled={busy}
                       onPress={() => setCleanup({ ...cleanup, selected: checked
                         ? cleanup.selected.filter((path) => path !== tree.path) : [...cleanup.selected, tree.path] })}>
                       {line((checked ? "☑ " : "☐ ") + tree.path)}
-                    </Pressable>
+                    </DetailPressable>
                     {line("함께 참조한 카드 · " + (tree.shared.map((card) => card.title + " (" + card.id + ")").join(", ") || "없음"))}
                   </View>;
                 })}
@@ -741,55 +929,60 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                   } finally {
                     setCleanup(null);
                   }
-                }, "정리를 마쳤습니다."))}
+                }, "정리를 마쳤습니다."), { tone: "danger" })}
                 {button("취소", () => setCleanup(null))}
               </View>)}
           {!archived && t.status !== "done" && !active && (
-            <View style={row}>
-              {["todo", "planning", "ready"].includes(t.status) &&
-                button("기획 맡기기", () => start("plan"))}
-              {["todo", "planning", "ready"].includes(t.status) &&
-                button(
-                  "실행 대기로",
-                  () =>
-                    void act(async () => {
-                      await call({ op: "task.ready", args: { id: t.id } });
-                    }),
-                )}
-              {t.can_start_manual && t.revision === revision && <View style={{ gap: 6 }}>
-                {disclosure("actions", "추가 작업")}
-                {sections.actions && button("직접 수행", () => start("manual"))}
-              </View>}
-              {!desktop && (t.children.length
-                ? button("나머지 일괄 위임", () => start("batch"))
-                : button("개별 위임", () => start("delegate")))}
-              {t.parent_id &&
-                button(
-                  t.owner === "human" ? "사람 담당 해제" : "사람 담당 예약",
-                  () =>
-                    void act(async () => {
-                      await call({
-                        op: "task.assign",
-                        args: {
-                          id: t.id,
-                          owner: t.owner === "human" ? "unassigned" : "human",
-                        },
-                      });
-                    }),
-                )}
+            <View style={detailCard}>
+              {heading("작업 상태와 실행")}
+              <View style={row}>
+                {["todo", "planning", "ready"].includes(t.status) &&
+                  button("기획 맡기기", () => start("plan"))}
+                {["todo", "planning", "ready"].includes(t.status) &&
+                  button(
+                    "실행 대기로",
+                    () =>
+                      void act(async () => {
+                        await call({ op: "task.ready", args: { id: t.id } });
+                      }),
+                  )}
+                {t.can_start_manual && t.revision === revision && <View style={{ gap: 6 }}>
+                  {disclosure("actions", "추가 작업")}
+                  {sections.actions && button("직접 수행", () => start("manual"))}
+                </View>}
+                {!desktop && (t.children.length
+                  ? button("나머지 일괄 위임", () => start("batch"))
+                  : button("개별 위임", () => start("delegate")))}
+                {t.parent_id &&
+                  button(
+                    t.owner === "human" ? "사람 담당 해제" : "사람 담당 예약",
+                    () =>
+                      void act(async () => {
+                        await call({
+                          op: "task.assign",
+                          args: {
+                            id: t.id,
+                            owner: t.owner === "human" ? "unassigned" : "human",
+                          },
+                        });
+                      }),
+                  )}
+              </View>
             </View>
           )}
           {!desktop && !archived && active?.mode === "manual" &&
             active.state === "working" &&
             t.children.length > 0 &&
             button("나머지 일괄 위임", () => start("batch"))}
-          {!desktop && t.children.filter((ch) => ch.status !== "done").map(childButton)}
-          {!desktop && completedChildren.length > 0 &&
-            completedToggle(t.id, "완료된 하위 카드", completedChildren.length)}
-          {!desktop && expandedCompleted.has(t.id) && completedChildren.map(childButton)}
+          {!desktop && t.children.length > 0 && <View style={contextPanel}>
+            {heading("하위 카드")}
+            {t.children.filter((ch) => ch.status !== "done").map(childButton)}
+            {completedChildren.length > 0 && completedToggle(t.id, "완료된 하위 카드", completedChildren.length)}
+            {expandedCompleted.has(t.id) && completedChildren.map(childButton)}
+          </View>}
           {!active && t.status !== "done" && (
-            <View style={box}>
-              {line("선행 카드", true)}
+            <View style={detailCard}>
+              {heading("선행 카드")}
               <View style={row}>
                 {peers
                   .filter((v) => !completedCandidate(v))
@@ -823,7 +1016,8 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           {active?.mode === "manual" &&
             active.state === "working" &&
             !t.children.length && (
-              <View style={box}>
+              <View style={detailCard}>
+                {heading("실행 결과")}
                 {field("결과", result, setResult, true)}
                 {field("확인한 근거", evidence, setEvidence, true)}
                 {field("결과 링크", urls, setUrls, true)}
@@ -842,11 +1036,13 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                       });
                       setEvidence("");
                     }),
+                  { tone: "primary" },
                 )}
               </View>
             )}
           {active?.state === "review" && !active.batch_id && (
-            <View style={box}>
+            <View style={detailCard}>
+              {heading("실행 검토")}
               {line(active.result || "")}
               {line(active.evidence || "")}
               {field("검증 근거 또는 반려 사유", evidence, setEvidence, true)}
@@ -861,25 +1057,38 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                           args: { id: active.id, decision: d, note: evidence },
                         });
                       }),
+                    { tone: d === "accept" ? "primary" : "danger" },
                   ),
                 )}
               </View>
             </View>
           )}
-          {t.links.map(resource)}
+          {desktop && !t.parent_id && t.status !== "done" && (t.spec || t.decisions) && <View style={detailCard}>
+            {heading(names.spec)}{line(t.spec || "—")}
+            {heading(names.decisions)}{line(t.decisions || "—")}
+          </View>}
+          {t.links.length > 0 && <View style={detailCard}>
+            {heading("저장된 자료·파일")}
+            {t.links.map(resource)}
+          </View>}
+          {!t.parent_id && t.runs.length > 0 && heading("실행 이력")}
           {t.parent_id && disclosure("history", "지난 실행 이력")}
           {t.parent_id && sections.history && !t.runs.some((r) => r.id !== active?.id) && line("지난 실행이 없습니다.")}
           {t.runs.filter((r) => !t.parent_id || r.id === active?.id || sections.history).map((r) => (
-            <View key={r.id} style={box}>
-              {line(
-                runMode[r.mode] +
-                  " · " +
-                  runState[r.state] +
-                  " · v" +
-                  r.snapshot.task.revision,
-                true,
-              )}
-              {line(r.id)}
+            <View key={r.id} style={detailCard}>
+              <View style={{ ...row, alignItems: "center" }}>
+                {heading(runMode[r.mode] + " · v" + r.snapshot.task.revision)}
+                <View style={{ ...pill, flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4,
+                    backgroundColor: r.state === "accepted" ? c.statusSuccess
+                      : r.state === "rejected" ? c.statusDanger
+                      : r.state === "review" ? c.statusWarning
+                      : r.state === "working" ? c.accent : c.foregroundMuted,
+                  }} />
+                  <Text style={metadata}>{runState[r.state]}</Text>
+                </View>
+              </View>
+              <Text selectable style={metadata}>{r.id}</Text>
               {r.agent_id &&
                 button("담당 대화 열기", () => openChat(r.agent_id!))}
               {[r.result, r.evidence, r.review_note]
@@ -893,7 +1102,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 () => setExpandedRun(expandedRun === r.id ? "" : r.id),
               )}
               {expandedRun === r.id &&
-                line(JSON.stringify(r.snapshot, null, 2))}
+                <View style={{ ...box, minWidth: 0, backgroundColor: c.surface1 }}>
+                  {line(JSON.stringify(r.snapshot, null, 2))}
+                </View>}
               {r.deliveries.some((j) => j.error) && (
                 <>
                   {line(
@@ -923,53 +1134,62 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         </View>
       )}
   </>;
-  const header = { ...row, alignItems: "center", padding: 8, borderBottomWidth: 1, borderColor: c.border } as const;
+  const feedbackError = error || actionError;
+  const feedback = busy ? "처리 중…" : feedbackError || msg;
   return (
-    <View style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}>
-      {!!tid && <View style={{ ...row, alignItems: "center", padding: 8, borderBottomWidth: 1, borderColor: c.border }}>
-        {button("← 뒤로", back)}
-        {line(taskProject?.title ?? chosenProject?.title ?? "", true)}
+    <View onLayout={({ nativeEvent }) => setBoardWidth(nativeEvent.layout.width)}
+      style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}>
+      {!!tid && <View style={{ paddingHorizontal: boardPadding, paddingVertical: 8, gap: 6,
+        borderBottomWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          {button("← 뒤로", back)}
+          <Text numberOfLines={1} style={{ ...fieldLabel, flex: 1 }}>{taskProject?.title ?? chosenProject?.title ?? ""}</Text>
+        </View>
+        {!!feedback && <View style={{ ...box, padding: 8, backgroundColor: c.surface1,
+          borderColor: feedbackError && !busy ? c.statusDanger : c.border }}>
+          <Text accessibilityRole={feedbackError && !busy ? "alert" : "text"} accessibilityLiveRegion="polite"
+            style={{ ...fieldLabel, color: feedbackError && !busy ? c.statusDanger : c.foreground }}>
+            {(feedbackError && !busy ? "오류 · " : "") + feedback}
+          </Text>
+        </View>}
       </View>}
       {desktop ? (
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <View key={entry?.parent_id ?? tid} style={{ flex: 2, minWidth: 0, borderRightWidth: 1, borderColor: c.border }}>
-            {parent && <>
-              <View style={header}>
-                {button(parent.title, () => openCard(parent.id))}
-                {batchAvailable && button("나머지 일괄 위임", () => start("batch", parent, parent.revision))}
-              </View>
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
-                {line("상위 목표", true)}
-                {[parent.why, parent.what].filter(Boolean).map((goal, index) => <View key={index}>{line(goal)}</View>)}
-                {!parent.why && !parent.what && line(parent.instruction || "—")}
-                {line("인수조건", true)}{line(parent.acceptance || "—")}
-                {parent.children.length > 0 && line("하위 작업", true)}
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: 10, paddingHorizontal: boardPadding, paddingVertical: 12 }}>
+          <View key={entry?.parent_id ?? tid} style={{ ...panelSurface, flex: 2, minWidth: 0 }}>
+            {parent && (
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
+                <View style={detailCard}>
+                  {heading("상위 카드")}
+                  {button(parent.title, () => openCard(parent.id), { maxLines: 2 })}
+                  {batchAvailable && button("나머지 일괄 위임", () => start("batch", parent, parent.revision))}
+                  {heading("상위 목표")}
+                  {[parent.why, parent.what].filter(Boolean).map((goal, index) => <View key={index}>{line(goal)}</View>)}
+                  {!parent.why && !parent.what && line(parent.instruction || "—")}
+                  {heading("인수조건")}{line(parent.acceptance || "—")}
+                </View>
+                {parent.children.length > 0 && heading("하위 작업")}
                 {parent.children.filter((ch) => ch.status !== "done").map(childButton)}
                 {parent.children.some((ch) => ch.status === "done") &&
                   completedToggle(parent.id, "완료된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
                 {expandedCompleted.has(parent.id) && parent.children.filter((ch) => ch.status === "done").map(childButton)}
               </ScrollView>
-            </>}
+            )}
           </View>
-          <View style={{ flex: 3, minWidth: 0 }}>
-            {t && <>
-              <View style={header}>
-                {line(t.title + " · " + stages[t.status], true)}
-                {delegateAvailable && button("개별 위임", () => start("delegate"))}
-              </View>
-              <ReadingScroll key={tid} page={page} style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 12 }}>
+          <View style={{ ...panelSurface, flex: 3, minWidth: 0 }}>
+            {t ? (
+              <ReadingScroll key={tid} page={page} style={{ flex: 1 }}
+                contentContainerStyle={{ gap: 12, padding: 12 }}>
                 {body}
               </ReadingScroll>
-            </>}
-            {!t && line(error || "카드를 불러오는 중…")}
+            ) : !error && line("카드를 불러오는 중…")}
           </View>
         </View>
       ) : (!tid || t) ? (
-        <ReadingScroll key={tid || "kanban"} page={page} style={{ flex: 1 }}
-          contentContainerStyle={{ gap: 12, padding: layout.compact ? 12 : 22 }}>
+        <ReadingScroll key={tid || "kanban"} page={page} style={{ flex: 1, ...(tid ? { backgroundColor: c.surface1 } : {}) }}
+          contentContainerStyle={{ gap: 12, padding: boardPadding }}>
           {body}
         </ReadingScroll>
-      ) : line(error || "카드를 불러오는 중…")}
+      ) : !error && line("카드를 불러오는 중…")}
     </View>
   );
 }
