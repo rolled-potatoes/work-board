@@ -8,6 +8,7 @@ import { Permissions } from "./permissions";
 type Decision = typeof userDecision._output;
 type Colors = PluginScreenProps["theme"]["colors"];
 const deliveryText = {
+  local: "답변 저장됨",
   queued: "답변 저장됨 · 전달 대기",
   failed: "답변 저장됨 · 전달 실패",
   delivered: "기존 PO 대화에 전달됨",
@@ -20,6 +21,7 @@ function Question({ item, colors, save }: {
 }) {
   const [choice, select] = useState("");
   const [input, setInput] = useState("");
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
@@ -57,7 +59,7 @@ function Question({ item, colors, save }: {
       {label(item.context.project_title + " / " + item.context.task_title)}
       {label(item.question, true)}
       {label("영향받는 작업", true)}
-      {label(item.impact)}
+      {label(item.context.review_summary ?? item.impact)}
       {label("제안", true)}
       {item.options.map((option) => item.answer !== null ? (
         <View key={option}>{label(option)}</View>
@@ -70,21 +72,26 @@ function Question({ item, colors, save }: {
       ))}
       {label("권장안과 이유", true)}
       {label(item.recommendation)}
-      {item.delivery ? (
+      {item.context.superseded_by ? label("새 결정 요청으로 교체됨") : item.delivery ? (
         <>
           {label("내 답변", true)}
           {label(item.answer ?? "")}
+          {item.context.reason && label(item.context.reason)}
           {label(deliveryText[item.delivery])}
           {item.delivery_error && label(item.delivery_error)}
           {item.delivery === "failed" && button("다시 전달", () => void submit("decision.retry"), busy)}
         </>
       ) : (
         <>
-          {label("직접 입력")}
+          {item.context.review_summary ? <>
+            {label("결정 사유 (선택)")}
+            <TextInput accessibilityLabel="결정 사유" multiline value={reason} editable={!busy}
+              onChangeText={setReason} style={{ ...border, padding: 8, color: colors.foreground }} />
+          </> : <>{label("직접 입력")}
           <TextInput accessibilityLabel={item.question + " 직접 입력"} multiline value={input} editable={!busy}
             style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }}
-            onChangeText={(value) => { setInput(value); select(""); }} />
-          {button("답변 제출", () => void submit("decision.answer", choice ? { choice } : { answer: input }),
+            onChangeText={(value) => { setInput(value); select(""); }} /></>}
+          {button("답변 제출", () => void submit("decision.answer", choice ? { choice, ...(reason.trim() ? { reason } : {}) } : { answer: input }),
             busy || (!choice && !input.trim()))}
         </>
       )}
@@ -134,7 +141,7 @@ export function Decisions({ theme, host, navigation }: PluginScreenProps) {
       {!loaded && !error && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
       {loaded && items.length === 0 && <Text style={{ color: colors.foreground }}>등록된 결정 질문이 없습니다.</Text>}
       {[false, true].map((answered) => {
-        const group = items.filter((item) => (item.answer !== null) === answered);
+        const group = items.filter((item) => Boolean(item.answer !== null || item.context.superseded_by) === answered);
         return group.length > 0 && (
           <View key={String(answered)} style={{ gap: 12 }}>
             <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "700", fontSize: 18 }}>

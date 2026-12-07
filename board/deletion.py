@@ -1,5 +1,6 @@
 """Remove board records in the caller's write transaction. Linked files and chats live elsewhere."""
 from . import cards, workflow
+from .db import require
 
 
 def _delete_cards(s, selection, id):
@@ -55,6 +56,11 @@ def task_delete(s, id, expected_revision=None):
     task = s.task(id)
     cards.check_revision(task, expected_revision)
     parent = task["parent_id"]
+    if parent:
+        require(s.task(parent)["status"] != "awaiting", "상위 카드가 사용자 판단 대기 중입니다.")
+    require(not s.one("""SELECT 1 FROM dependencies d JOIN tasks t ON t.id=d.task_id
+                         WHERE d.predecessor=? AND t.status='awaiting'""", id),
+            "후속 카드의 사용자 판단이 끝난 뒤 선행을 변경하세요.")
     root = s.active(parent) if parent else None
     count = _delete_cards(s, "SELECT id FROM tasks WHERE id=:id OR parent_id=:id", id)
     if parent and (root or s.task(parent)["status"] == "running"):

@@ -51,7 +51,7 @@ def linked_tree(path):
 
 
 def candidates(s, id):
-    require(s.task(id)["status"] == "done", "완료한 카드에서 정리하세요.")
+    require(s.can_cleanup(s.task(id)), "완료한 카드에서 정리하세요.")
     rows = s.rows("""SELECT r.task_id, r.links, json_extract(r.snapshot,'$.cwd') AS cwd,
                             json_extract(t.body,'$.title') AS title
                      FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.links!='[]' ORDER BY r.rowid""")
@@ -85,9 +85,14 @@ def removable(path):
 def cleanup(s, id, worktrees=()):
     selected = list(dict.fromkeys(worktrees))
     if selected:
-        allowed = {item["path"] for item in candidates(s, id)}
-        require(set(selected) <= allowed, "후보 목록이 바뀌었습니다. 다시 열어 선택하세요.")
+        allowed = {item["path"]: item["shared"] for item in candidates(s, id)}
+        require(set(selected) <= allowed.keys(), "후보 목록이 바뀌었습니다. 다시 열어 선택하세요.")
         for path in selected:
+            for shared in allowed[path]:
+                task = s.task(shared["id"])
+                require(task["status"] != "awaiting" and
+                        (task["status"] != "done" or s.can_cleanup(task)),
+                        f"공유 카드의 최종 확인을 기다리세요: {task['title']}")
             removable(path)
     result = archive_sessions(s, id)
     for path in selected:
@@ -99,7 +104,7 @@ def cleanup(s, id, worktrees=()):
 
 def archive_sessions(s, id):
     with s.transaction(write=False):
-        require(s.task(id)["status"] == "done", "완료한 카드에서 세션을 정리하세요.")
+        require(s.can_cleanup(s.task(id)), "완료한 카드에서 세션을 정리하세요.")
         pending = s.one("""SELECT 1 FROM jobs j JOIN runs r ON r.id=j.target_id
                            WHERE r.task_id=? AND r.executor='paseo' AND j.phase!='done'""", id)
         require(not pending, "대기 중인 전달이 있습니다. 전달이 끝난 뒤 다시 시도하세요.")

@@ -69,6 +69,8 @@ def launch_prompt(run):
                 "필요한 판단은 비서가 있으면 비서를 통해, 단독 plan이면 이 대화에서 사용자에게 물으세요. "
                 "카드가 기록 원본입니다. 연결한 workboard MCP의 task_show로 현재 판본을 읽고, "
                 "명시적으로 합의한 왜·무엇·명세·결정과 이유·지시·인수조건을 task_edit로 저장하세요. "
+                "전체 카드의 완료 기준은 completion_kind에 development(브랜치 반영) 또는 result(결과 확인)로 명시하세요. "
+                "전체 검수 수락 후 run_requestCompletion으로 검수 실행·판본·반영 대상을 내 결정에 제시하세요. "
                 "합의한 카드의 주된 결과를 읽고 작업 등급 하나를 판정하세요. "
                 "A는 구조·책임 경계를 결정하는 일, B는 구조가 정해져 있고 업무·기술 설계가 필요한 일, "
                 "C는 수정 범위나 완료 조건이 정해진 간단한 구현·수정, D는 단순 리서치·자료 정리·요약입니다. "
@@ -90,6 +92,7 @@ def launch_prompt(run):
     return (f"현재 역할은 워크보드 작업자입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/worker.md를 먼저 읽으세요. 카드 {run['task_id']}, 실행 {run['id']}의 담당자입니다. 아래 고정 판본과 검증된 선행 결과로 "
             "지시를 직접 수행하고 인수조건을 확인하세요. 다른 담당자의 변경을 보존하세요. "
             "최종 JSON을 워커가 자동으로 제출합니다. MCP run_submit 또는 CLI run submit을 추가 호출하지 마세요. "
+            "개발 결과에는 저장소·출발 및 대상 브랜치·검수 커밋·주요 변경과 검증 결과를 포함하세요. "
             "최종 응답은 run_id, result(결과), evidence(실제로 확인한 근거), "
             "links(자료·파일 경로나 URL 배열) 필드의 JSON입니다. 수행하지 못한 부분은 명시하세요.\n" + snap)
 
@@ -225,7 +228,11 @@ def deliver(path, job):
 
 
 def deliver_decision(s, id):
-    request = decisions.request_for(decisions.show(s, id))
+    decision = decisions.show(s, id)
+    if decision["context"].get("superseded_by"):
+        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error='새 결정 요청으로 교체됨' WHERE id=?", (id,))
+        return
+    request = decisions.request_for(decision)
     try:
         reply = exchange("paseo", request)
         require(reply.get("chat_url") == request["chat_url"] and reply.get("delivered") is True,

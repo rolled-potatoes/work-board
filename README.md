@@ -28,7 +28,9 @@ workboard serve
 3. 실행할 카드에는 지시와 인수조건을 적는다. 하위 카드가 없으면 직접 수행하거나 개별 위임한다. 분할했다면 같은 단계의 선행 카드를 지정한다. 사람 담당 예약은 선행 검증을 기다리는 하위 카드에도 사용할 수 있다.
 4. 상위 카드에서 **나머지 일괄 위임**을 누르면 그 시점의 명세와 하위 지시·인수조건을 고정한다. Paseo에서는 상위 카드 제목의 워크스페이스에 일괄 검증 대화와 하위 실행 탭이 모인다. 반려 후 새 실행도 같은 공간에서 열리고, 전체 완료 후 이 공간을 한 번에 아카이브할 수 있다. 사람 담당과 개별 배정은 유지한다. 독립 하위 카드를 병렬 배정하고, 선행 카드의 검증이 끝나면 다음 카드를 배정한다. 실행 중 본문 편집 내용은 미래의 명시적인 새 실행에 사용한다.
 5. 직접 수행한 사람은 결과·근거·링크를 제출한다. 개별 위임은 사용자가, 일괄 위임한 하위 카드는 해당 오케스트레이터 대화가 검증한다. 반려 사유와 지난 실행 이력은 남는다. 일괄 위임의 반려는 사유를 포함한 새 하위 실행으로 이어진다. 개별 위임·직접 수행은 검토 후 다시 시작한다.
-6. 모든 하위 카드가 검증되면 상위 카드의 **검토**에서 취합한 결과·근거를 읽고 사용자가 전체를 완료하거나 반려한다. 상위 결과를 반려한 뒤 추가 하위 카드를 만들거나 명세를 수정해 재작업할 수 있다.
+6. 하위 작업 인수는 같은 묶음의 후속 작업과 결과 취합을 연다. 단독·상위 카드의 **전체 검수 수락**은 카드를 **사용자 판단 대기**로 옮긴다. 외부 후속 카드와 완료 정리는 전체 완료 후 열린다.
+7. 비개발 결과는 사용자가 지시·산출물·검증을 읽고 **결과 확인·완료**를 선택하면 완료된다. **수정 요청**은 보완과 재검수를 열고, **보류**는 사용자가 **판단 재개**를 선택할 때까지 유지된다.
+8. 개발 결과는 담당 PO가 저장소·출발 브랜치·검수 커밋·대상 브랜치를 **내 결정**에 제시한다. 사용자가 직접 병합 또는 PR 생성을 선택하면 PO는 해당 방식을 수행하고 **대상 반영 확인**으로 증거를 남긴다. PR 생성 후에는 실제 병합을 기다린다. 대상이 여러 개면 모두 확인해야 완료된다.
 
 ## 작업 등급
 
@@ -64,8 +66,20 @@ workboard task ready CARD
 workboard run start CARD manual
 workboard run submit RUN "소개문을 작성했다" "대상과 목적이 들어간 두 문장을 확인했다" --result-links /path/to/intro.md
 workboard run review RUN accept "소개문과 조건을 대조했다"
+workboard run requestCompletion RUN result
+workboard decision answer DECISION --choice "결과 확인·완료"
 workboard task show CARD
 ```
+
+기획 시 `task edit CARD --completion-kind development|result`로 전체 완료 기준을 정한다. 개발 검수에서는 아래 명령으로 검수 수락과 결정 등록을 함께 할 수 있다. `--targets`는 대상별 JSON 객체를 받는다. 저장소에는 로컬 브랜치가 최종 대상이면 Git 저장소의 절대 경로, 공유 브랜치이면 대상 Git 저장소의 URL을 쓴다. GitHub HTTPS 주소의 브랜치·PR 검증에는 해당 저장소를 읽을 수 있는 GitHub CLI가 필요하다. 다른 Git 원격의 직접 병합은 임시 저장소에서 대상 브랜치를 가져와 확인한다.
+
+```sh
+workboard run review RUN accept "인수조건별 결과와 미검증 범위" --kind development \
+  --targets '{"repository":"https://github.com/OWNER/REPO","source_branch":"feature/ID","commit":"FULL_SHA","branch":"main"}'
+workboard run verifyCompletion DECISION --pr-urls https://github.com/OWNER/REPO/pull/NUMBER
+```
+
+직접 병합은 `--pr-urls` 없이 확인한다. PR 재조회 시 저장된 URL을 재사용한다. 결과의 `completed_at`과 `proof`에서 완료 시각과 대상 커밋을 확인하고, 대기 사유는 `error`에서 본다. 기존 결정 재사용은 같은 목적·검수 결과·대상을 명시한 요청에 적용된다. 같은 범위의 기존 질문이 여러 건이면 `--prior-decision`으로 지정한다. 일반 PO 대화는 `--po-chat-url`로 답변을 받을 주소를 지정한다.
 
 `task create PROJECT 제목 --parent-id CARD`로 분할하고 `task depend CHILD PREDECESSOR`로 선행을 지정한다. 모든 선행을 지울 때는 `task depend CHILD`를 쓴다. `run start CARD plan|delegate|batch`로 명시적으로 실행한다. 연동 클라이언트는 `--request-id`에 같은 요청의 고유 키를 재사용하고, 편집·실행에서 `--expected-revision`을 보내 충돌을 확인할 수 있다. `run show RUN`에 당시 명세와 실제 대화 주소·결과·전달 오류가 표시된다. 전체 명령은 `workboard --help`와 각 하위 명령의 도움말에서 확인한다.
 

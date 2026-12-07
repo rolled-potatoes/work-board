@@ -4,7 +4,7 @@ from .db import BoardError, dump, now, require, uid
 
 TEXT_FIELDS = ("title", "instruction", "why", "what", "spec", "decisions", "acceptance")
 GRADES = ("", "A", "B", "C", "D")
-FIELDS = (*TEXT_FIELDS, "links", "grade")
+FIELDS = (*TEXT_FIELDS, "links", "grade", "completion_kind")
 
 
 def text(value, name):
@@ -58,9 +58,13 @@ def body(fields, original=None):
     data = {k: original[k] if original else "" for k in TEXT_FIELDS}
     data["links"] = original["links"] if original else []
     data["grade"] = original["grade"] if original else ""
+    data["completion_kind"] = original.get("completion_kind", "") if original else ""
     for k, v in fields.items():
         if k == "links":
             data[k] = links(v)
+        elif k == "completion_kind":
+            require(v in ("", "result", "development"), "완료 기준을 확인하세요.")
+            data[k] = v
         elif k == "grade":
             require(v in GRADES, "작업 등급은 A, B, C, D 또는 미지정이어야 합니다.", "invalid")
             data[k] = v
@@ -72,7 +76,7 @@ def body(fields, original=None):
 
 
 def mutable_structure(s, task):
-    require(task["status"] != "done", "완료한 카드의 구성을 변경할 수 없습니다.")
+    require(task["status"] not in ("done", "awaiting"), "검수를 마친 카드의 구성을 변경할 수 없습니다.")
     root = task["parent_id"] or task["id"]
     require(not s.active(root), "상위 카드 실행 중에는 분할이나 선후 관계를 변경할 수 없습니다.")
 
@@ -100,7 +104,7 @@ def check_revision(task, expected):
 def task_edit(s, id, expected_revision=None, **fields):
     task = s.task(id)
     check_revision(task, expected_revision)
-    require(task["status"] != "done", "완료한 카드는 편집할 수 없습니다.")
+    require(task["status"] not in ("done", "awaiting"), "검수를 마친 카드는 편집할 수 없습니다.")
     updated = body(fields, task)
     if any(updated[k] != task[k] for k in FIELDS):
         s.db.execute("UPDATE tasks SET body=?,revision=revision+1 WHERE id=?", (dump(updated), id))

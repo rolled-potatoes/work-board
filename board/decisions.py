@@ -38,11 +38,11 @@ def list_all(s):
         "SELECT * FROM decisions ORDER BY answer IS NOT NULL, rowid DESC")]
 
 
-def register(s, request_id, task_id, question, impact, options, recommendation, po_chat_url, run_id=None):
+def register(s, request_id, task_id, question, impact, options, recommendation, po_chat_url, run_id=None, *, local=False):
     request_id, question, impact, recommendation = map(text, (request_id, question, impact, recommendation))
     options = [text(option) for option in options]
     require(options and len(set(options)) == len(options), "서로 다른 제안을 입력하세요.", "invalid")
-    require(CHAT_URL.fullmatch(po_chat_url), "기존 PO의 Paseo 대화 주소를 입력하세요.", "invalid")
+    require((local and not po_chat_url) or CHAT_URL.fullmatch(po_chat_url), "기존 PO의 Paseo 대화 주소를 입력하세요.", "invalid")
 
     previous = s.one("SELECT * FROM decisions WHERE request_id=?", request_id)
     if previous:
@@ -73,24 +73,35 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
     return show(s, id)
 
 
-def answer(s, id, choice=None, answer=None):
+def answer(s, id, choice=None, answer=None, reason=None):
     decision = show(s, id)
     require((choice is None) != (answer is None), "제안 선택 또는 직접 입력 중 하나를 제출하세요.", "invalid")
     kind, value = ("choice", text(choice)) if choice is not None else ("text", text(answer))
     if kind == "choice":
         require(value in decision["options"], "등록된 제안을 선택하세요.", "invalid")
+    require(not decision["context"].get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
+    if reason is not None:
+        reason = text(reason)
+        require("completion" in decision["context"], "완료 결정에만 사유를 추가할 수 있습니다.")
     if decision["answered_at"]:
+        require(decision["context"].get("reason") == reason, "이미 다른 사유가 저장되어 있습니다.")
         require((kind, value) == (decision["answer_kind"], decision["answer"]), "이미 다른 답변이 저장되어 있습니다.")
         return decision
 
-    s.db.execute("""UPDATE decisions SET answer=?,answer_kind=?,answered_at=?,delivery='queued'
-                    WHERE id=?""", (value, kind, now(), id))
-    return show(s, id)
+    if reason:
+        s.db.execute("UPDATE decisions SET context=? WHERE id=?", (dump(dict(decision["context"], reason=reason)), id))
+    s.db.execute("""UPDATE decisions SET answer=?,answer_kind=?,answered_at=?,delivery=?
+                    WHERE id=?""", (value, kind, now(), "queued" if decision["po_chat_url"] else "local", id))
+    saved = show(s, id)
+    from .completion import apply_answer
+    apply_answer(s, saved)
+    return saved
 
 
 def retry(s, id):
     decision = show(s, id)
     require(decision["answered_at"], "답변을 먼저 제출하세요.")
+    require(not decision["context"].get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
     s.db.execute("UPDATE decisions SET delivery='queued',delivery_error=NULL WHERE id=? AND delivery='failed'", (id,))
     return show(s, id)
 
@@ -101,10 +112,16 @@ def request_for(decision):
     content = {"decision_id": decision["id"], **context,
                "question": decision["question"], "impact": decision["impact"],
                "answer_kind": decision["answer_kind"], "answer": decision["answer"]}
+    instructions = ""
+    if "completion" in context:
+        instructions = (" run_show와 task_show에서 현재 결정 ID·실행·대상을 다시 확인하세요. "
+                        "기존 PR·대상 ref를 먼저 조회하고 승인한 방식만 수행하세요. PR 생성은 병합 권한이 아닙니다. "
+                        "run_verifyCompletion에 결정 ID와 대상 순서의 pr_urls를 보내 실제 반영을 확인하세요. "
+                        "조회 실패는 대기하고 같은 PR을 다시 조회하세요. 수정 요청은 재검수하고 보류는 재개까지 기다리세요.")
     return {
         "op": "decision", "run_id": context["run_id"], "agent_id": agent_id,
         "chat_url": decision["po_chat_url"], "message_id": decision["id"],
         "prompt": ("작업 보드에 사용자 결정이 저장되었습니다. 아래 결정과 참조를 확인하고, "
                    "이 대화에서 해당 카드의 기존 오케스트레이션을 이어가세요. "
-                   "같은 decision_id는 한 번만 반영하세요.\n" + dump(content)),
+                   "같은 decision_id는 한 번만 반영하세요." + instructions + "\n" + dump(content)),
     }

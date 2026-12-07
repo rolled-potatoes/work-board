@@ -12,7 +12,7 @@ assert(
   home && sentinel && process.env.WORKBOARD_DB,
   "Supply isolated daemon home, sentinel project ID and WORKBOARD_DB",
 );
-const bin = join(homedir(), ".local/bin/workboard");
+const bin = process.env.WORKBOARD_TEST_CLI || join(homedir(), ".local/bin/workboard");
 function cli(...args) {
   const p = spawnSync(bin, args, { encoding: "utf8" });
   assert.equal(p.status, 0, p.stderr + p.stdout);
@@ -97,6 +97,18 @@ try {
     decision: "accept",
     note: "검증 완료",
   });
+  const pending = cli("task", "show", task.id);
+  assert.equal(pending.status, "awaiting");
+  assert.equal(pending.can_start_manual, false);
+  assert.equal(pending.can_cleanup, false);
+  const get = { id: task.id };
+  assert.deepEqual(await rpc("task.show", get), pending);
+  assert.deepEqual(await web("task.show", get), pending);
+  assert.deepEqual(mcp("task_show", get), pending);
+  await assert.rejects(rpc("task.cleanupPreview", get));
+  await assert.rejects(rpc("run.start", { task_id: task.id, mode: "manual" }));
+  const decision = await rpc("run.requestCompletion", { id: run.id, kind: "result" });
+  await rpc("decision.answer", { id: decision.id, choice: "결과 확인·완료" });
   const result = cli("task", "show", task.id);
   assert.equal(result.status, "done");
   assert.equal(result.runs[0].id, run.id);

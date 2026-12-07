@@ -34,6 +34,10 @@ function finish(task, links = []) {
   const run = cli("run", "start", task.id, "manual");
   cli("run", "submit", run.id, "내용 작성", "직접 확인", ...(links.length ? ["--result-links", ...links] : []));
   cli("run", "review", run.id, "accept", "내용 일치");
+  if (!task.parent_id) {
+    const decision = cli("run", "requestCompletion", run.id, "result");
+    cli("decision", "answer", decision.id, "--choice", "결과 확인·완료");
+  }
 }
 
 async function checkProjectGrid(page, url, project, parent, sentinel) {
@@ -44,7 +48,7 @@ async function checkProjectGrid(page, url, project, parent, sentinel) {
   await other.locator("td").nth(2).getByRole("button", { name: "배치 검증 카드" }).waitFor();
   assert.deepEqual(await page.getByRole("columnheader").allTextContents().then(
     (labels) => labels.map((label) => label.replace(/\d+$/, "")),
-  ), ["프로젝트", "할 일", "기획 중", "실행 대기", "진행 중", "검토", "완료"]);
+  ), ["프로젝트", "할 일", "기획 중", "실행 대기", "진행 중", "검토", "사용자 판단 대기", "완료"]);
   assert.equal(cli("task", "show", parent.id).status, "running");
   await rowFor(project.title).locator("td").nth(3).getByText(parent.title, { exact: true }).waitFor();
   assert.equal(await rows.count(), 2);
@@ -85,7 +89,7 @@ async function exercise(page, url, layout, sentinel) {
   await checkProjectGrid(page, url, project, parent, sentinel);
   const parentCard = page.locator("#columns .card").filter({ hasText: parent.title });
   assert.deepEqual(await parentCard.locator(".child-task").allTextContents(), [
-    "완료 " + child.title,
+    "하위 작업 인수 " + child.title,
     "할 일 " + remaining.title,
   ]);
   assert.equal(await page.locator("#columns .card strong").allTextContents().then(
@@ -140,8 +144,19 @@ async function exercise(page, url, layout, sentinel) {
     await children.getByText(child.title, { exact: false }).count(),
     0,
   );
-  await button("완료된 하위 카드 1개 펼치기").click();
-  await button(child.title + " · 완료").click();
+  await button("인수된 하위 카드 1개 펼치기").click();
+  await button(child.title + " · 하위 작업 인수").click();
+  assert.equal(await button("세션·워크트리 정리").count(), 0);
+  finish(remaining);
+  const aggregate = cli("run", "list", parent.id)[0];
+  cli("run", "review", aggregate.id, "accept", "취합 결과 확인");
+  await button("상위 카드 열기").click();
+  await button("비개발 결과 확인 요청").click();
+  await button("보류").click();
+  await button("판단 재개").click();
+  await button("결과 확인·완료").click();
+  await page.getByRole("heading", { name: "완료 근거" }).waitFor();
+  await button(child.title + " · 하위 작업 인수").click();
   await button("세션·워크트리 정리").click();
   const candidate = page.getByRole("checkbox", { name: tree, exact: true });
   assert.equal(await candidate.isChecked(), false);
@@ -159,6 +174,7 @@ async function exercise(page, url, layout, sentinel) {
     cli("task", "show", parent.id).children.map((t) => t.id),
     [remaining.id],
   );
+  await page.getByText("카드를 삭제했습니다.", { exact: true }).first().waitFor();
   await confirmDeletion("카드 삭제", parent.title, true);
   await page.locator("#detail").waitFor({ state: "hidden" });
   assert.deepEqual(

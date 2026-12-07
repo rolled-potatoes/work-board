@@ -22,6 +22,8 @@ def parser():
             for key in required + optional:
                 flag = key if key in required else "--" + key.replace("_", "-")
                 options = {}
+                if key == "targets":
+                    options.update(nargs="+", type=json.loads, metavar="TARGET_JSON")
                 if key in LISTS:
                     options["nargs"] = "*" if key in required or key == "work_paths" else "+"
                 if key in ENUMS:

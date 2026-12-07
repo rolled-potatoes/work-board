@@ -2,6 +2,7 @@
 import json
 import os
 
+from . import completion
 from .cards import check_revision, executable, links, text
 from .db import BoardError, dump, now, require, uid
 
@@ -30,7 +31,11 @@ def predecessors(s, task):
                        WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1""", key)
         if s.task(key)["status"] != "done" or row is None:
             return None
-        proofs.append(dict(row, task_id=key, links=json.loads(row["links"])))
+        proof = dict(row, task_id=key, links=json.loads(row["links"]))
+        final = s.one("SELECT decision_id,completed_at,proof FROM completion_reviews WHERE run_id=?", row["id"])
+        if final and final["completed_at"]:
+            proof["completion"] = dict(final, proof=json.loads(final["proof"]))
+        proofs.append(proof)
     return proofs
 
 
@@ -42,6 +47,13 @@ def new_run(s, mode, snap, batch=None):
     if previous:
         previous["links"] = json.loads(previous["links"])
     snap = dict(snap, rework=previous)
+    root_id = snap["task"]["parent_id"] or task_id
+    revision = s.one("""SELECT d.id,d.answer,d.context,c.run_id FROM completion_reviews c
+                        JOIN runs r ON r.id=c.run_id LEFT JOIN decisions d ON d.id=c.decision_id
+                        WHERE r.task_id=? ORDER BY r.rowid DESC LIMIT 1""", root_id)
+    if revision and revision["answer"] == completion.REVISE:
+        snap["user_revision"] = {"decision_id": revision["id"], "reviewed_run": revision["run_id"],
+                                 "reason": json.loads(revision["context"]).get("reason", completion.REVISE)}
     executor = provider = None
     if mode in AGENT_MODES:
         executor = batch["executor"] if batch else os.environ.get("WORKBOARD_EXECUTOR", "paseo")
@@ -59,7 +71,7 @@ def new_run(s, mode, snap, batch=None):
 
 
 def reconnect(s, run):
-    if run["agent_id"]:
+    if run["agent_id"] and (run["mode"] == "plan" or run["state"] in ("queued", "working")):
         s.db.execute("""INSERT INTO jobs(id,run_id,target_id,kind) VALUES(?,?,?,'reconnect')
                         ON CONFLICT(run_id,kind) DO UPDATE SET phase='send',next_at=0,error=NULL""",
                      (uid(), run["id"], run["id"]))
@@ -77,7 +89,7 @@ def execution_predecessors(s, task):
 
 def task_detail(s, id):
     task = s.detail(id)
-    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] == "done" or s.active(id))
+    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id))
     if allowed:
         try:
             execution_predecessors(s, task)
@@ -85,7 +97,8 @@ def task_detail(s, id):
                 executable(task)
         except BoardError:
             allowed = False
-    return dict(task, can_start_manual=allowed)
+    return dict(task, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
+                completion=completion.details(s, id) if not task["parent_id"] else None)
 
 
 def start(s, task_id, mode, request_id=None, expected_revision=None):
@@ -99,6 +112,7 @@ def start(s, task_id, mode, request_id=None, expected_revision=None):
         if old:
             require(old["intent"] == intent, "다른 요청에 사용한 요청 ID입니다.")
             return reconnect(s, s.run(old["run_id"]))
+    require(task["status"] != "awaiting", "사용자 판단 대기 중입니다.")
     if mode == "plan":
         row = s.one("SELECT id FROM runs WHERE task_id=? AND mode='plan'", task_id)
         current = s.run(row["id"]) if row else None
@@ -142,7 +156,8 @@ def start(s, task_id, mode, request_id=None, expected_revision=None):
             s.status(task_id, "running")
             if task["parent_id"]:
                 s.status(task["parent_id"], "running")
-            if snap["children"]:
+            manual_revision = mode == "manual" and "user_revision" in run["snapshot"]
+            if snap["children"] and not manual_revision:
                 advance(s, task_id)
     if request_id is not None:
         s.db.execute("INSERT INTO requests VALUES(?,?,?)", (request_id, intent, run["id"]))
@@ -175,20 +190,37 @@ def record_submission(s, id, result, evidence, urls):
     s.db.execute("UPDATE tasks SET status='review' WHERE id=(SELECT task_id FROM runs WHERE id=?)", (id,))
 
 
-def review(s, id, decision, note, *, actor=None):
+def review(s, id, decision, note, kind=None, targets=None, po_chat_url=None, prior_decision=None, *, actor=None):
     run = s.run(id)
-    require(actor == run["batch_id"], "이 결과를 맡긴 주체가 검증해야 합니다.")
+    planner = actor and s.run(actor)
+    task = s.task(run["task_id"])
+    reviewing_po = (planner and planner["mode"] == "plan" and not run["batch_id"]
+                    and planner["task_id"] in (task["id"], task["parent_id"]))
+    require(actor == run["batch_id"] or reviewing_po, "이 결과를 맡긴 주체가 검증해야 합니다.")
     require(decision in ("accept", "reject"), "검토 결과는 accept 또는 reject여야 합니다.", "invalid")
     note = text(note, "검증 근거 또는 반려 사유")
     state = "accepted" if decision == "accept" else "rejected"
+    if any(value is not None for value in (kind, targets, po_chat_url, prior_decision)):
+        require(not task["parent_id"] and decision == "accept" and kind,
+                "전체 검수 수락 시 완료 기준과 대상을 함께 지정하세요.")
     if run["state"] == state and run["review_note"] == note:
+        if kind:
+            completion.prepare(s, id, kind, targets=targets, po_chat_url=po_chat_url, prior_decision=prior_decision)
         return run
     require(run["state"] == "review", "아직 결과 검토 단계가 아닙니다.")
-    task = s.task(run["task_id"])
     require(all(c["status"] == "done" for c in s.children(task["id"])), "하위 카드 검증이 남아 있습니다.")
     s.db.execute("UPDATE runs SET state=?,review_note=?,reviewed_at=? WHERE id=?", (state, note, now(), id))
     s.db.execute("UPDATE jobs SET phase='done',error=NULL WHERE run_id=? AND kind='verify'", (id,))
-    s.status(task["id"], "done" if decision == "accept" else "ready")
+    if decision == "accept":
+        if not task["parent_id"]:
+            check_revision(task, run["snapshot"]["task"]["revision"])
+        s.db.execute("INSERT INTO completion_reviews(run_id) VALUES(?)", (id,))
+        s.status(task["id"], "done" if task["parent_id"] else "awaiting")
+        if not task["parent_id"] and (kind or task["completion_kind"] == "result"):
+            completion.prepare(s, id, kind or "result", targets=targets,
+                               po_chat_url=po_chat_url, prior_decision=prior_decision)
+    else:
+        s.status(task["id"], "ready")
     if task["parent_id"]:
         advance(s, task["parent_id"])
     return s.run(id)
@@ -197,7 +229,7 @@ def review(s, id, decision, note, *, actor=None):
 def advance(s, parent_id):
     """Release eligible siblings and gather verified evidence for the user's final decision."""
     children = s.children(parent_id)
-    if not children:
+    if not children or s.task(parent_id)["status"] in ("awaiting", "done"):
         return
     root = s.active(parent_id)
     if all(c["status"] == "done" for c in children):

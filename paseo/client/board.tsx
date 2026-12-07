@@ -176,6 +176,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const [page, setPage] = useState(() => visit(""));
   const [sections, setSections] = useState<Record<string, boolean>>({});
   const tid = page.id;
+  const [targetLines, setTargetLines] = useState("");
+  const [pullRequests, setPullRequests] = useState("");
+  useEffect(() => { setTargetLines(""); setPullRequests(""); }, [tid, t?.completion?.decision?.id]);
   const trail = useRef<Visit[]>([]);
   const selected = useRef(""),
     editVersion = useRef(false);
@@ -513,15 +516,18 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     });
   }
   const active = t && activeRun(t);
+  const frozen = t?.status === "done" || t?.status === "awaiting";
+  const completion = t?.completion;
+  const decision = completion?.decision;
   const mobileParent = t?.parent_id ? cards.find((item) => item.id === t.parent_id) : undefined;
   function bodyField(key: keyof typeof names) {
     if (!t) return null;
     const folded = t.parent_id && (key === "spec" || key === "decisions");
     const label = folded ? (key === "spec" ? "상세 명세" : "결정 이유") : names[key];
-    if (t.status === "done" && (key === "title" || key === "links")) return null;
+    if (frozen && (key === "title" || key === "links")) return null;
     return <View key={key} style={{ gap: 6 }}>
       {folded && disclosure(key, label)}
-      {(!folded || sections[key]) && (t.status === "done"
+      {(!folded || sections[key]) && (frozen
         ? <>{!folded && <Text style={fieldLabel}>{label}</Text>}{line(String(t[key] || "—"))}</>
         : field(label, draft[key], (value) => setDraft((d) => ({ ...d, [key]: value })), key !== "title", !folded))}
     </View>;
@@ -531,7 +537,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     t?.children.filter((child) => child.status === "done") ?? [];
   const childButton = (ch: Card) => (
     <DetailPressable key={ch.id} focusColor={c.accent} accessibilityRole="button"
-      accessibilityLabel={ch.title + " · " + stages[ch.status] + " · " + gradeLabel(ch.grade)}
+      accessibilityLabel={ch.title + " · " + (ch.status === "done" ? "하위 작업 인수" : stages[ch.status]) + " · " + gradeLabel(ch.grade)}
       accessibilityState={{ selected: ch.id === tid, disabled: busy }} disabled={busy}
       onPress={() => openCard(ch.id)}
       style={({ pressed }) => ({
@@ -541,7 +547,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       })}>
       <Text numberOfLines={2} style={sectionTitle}>{ch.title}</Text>
       <View style={row}>
-        {statusBadge(ch.status)}
+        {statusBadge(ch.status, true)}
         <Text style={{ ...metadata, ...pill }}>{gradeLabel(ch.grade)}</Text>
       </View>
     </DetailPressable>
@@ -570,15 +576,15 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const dependenciesDone = (card: Card) => card.after.every((id) => cards.some((v) => v.id === id && v.status === "done"));
   const executable = (card: Card) => Boolean(card.instruction && card.acceptance);
   const remaining = parent?.children.filter((v) => ["todo", "planning", "ready"].includes(v.status) && !["human", "individual"].includes(v.owner ?? "")) ?? [];
-  const batchAvailable = parent && !archived && parent.status !== "done" && dependenciesDone(parent)
+  const batchAvailable = parent && !archived && !["done","awaiting"].includes(parent.status) && dependenciesDone(parent)
     && (!parentRun || (parentRun.mode === "manual" && parentRun.state === "working"))
     && remaining.length > 0 && remaining.every(executable);
-  const delegateAvailable = t && !archived && !t.children.length && t.status !== "done" && !active
+  const delegateAvailable = t && !archived && !t.children.length && !frozen && !active
     && t.owner !== "human" && executable(t) && dependenciesDone(t)
     && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
   const { lanes, childrenByParent, projectTitles, completedByProject } = useMemo(() => {
     const lanes: Record<Stage, Card[]> = {
-      todo: [], planning: [], ready: [], running: [], review: [], done: [],
+      todo: [], planning: [], ready: [], running: [], review: [], awaiting: [], done: [],
     };
     const childrenByParent = new Map<string, Card[]>();
     const completedByProject = new Map<string, Card[]>();
@@ -609,6 +615,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     ready: c.foregroundMuted,
     running: c.accent,
     review: c.statusWarning,
+    awaiting: c.statusWarning,
     done: c.statusSuccess,
   };
   const metadata = { color: c.foregroundMuted, fontSize: 12 };
@@ -617,11 +624,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const statusDot = (key: Stage) => (
     <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: stageColor[key] }} />
   );
-  function statusBadge(status: Stage) {
+  function statusBadge(status: Stage, child = false) {
     return (
       <View style={{ ...pill, flexDirection: "row", alignItems: "center", gap: 5 }}>
         {statusDot(status)}
-        <Text style={metadata}>{stages[status]}</Text>
+        <Text style={metadata}>{child && status === "done" ? "하위 작업 인수" : stages[status]}</Text>
       </View>
     );
   }
@@ -646,7 +653,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             <Text style={{ ...metadata, ...pill }}>{gradeLabel(task.grade)}</Text>
           </View>
           {children.length > 0 && (
-            <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 완료"}</Text>
+            <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 인수"}</Text>
           )}
           <Text style={metadata}>카드 상세 열기 ›</Text>
         </Pressable>
@@ -657,7 +664,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
             })}>
             <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
-            <Text style={metadata}>{stages[child.status] + " · " + gradeLabel(child.grade)}</Text>
+            <Text style={metadata}>{(child.status === "done" ? "하위 작업 인수" : stages[child.status]) + " · " + gradeLabel(child.grade)}</Text>
           </Pressable>
         ))}
       </View>
@@ -764,7 +771,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {t && (
         <View style={detailCard}>
           <View style={{ ...row, alignItems: "center" }}>
-            {statusBadge(t.status)}
+            {statusBadge(t.status, Boolean(t.parent_id))}
             <Text style={{ ...metadata, ...pill }}>{gradeLabel(t.grade)}</Text>
             <Text style={metadata}>
               {"본문 v" + revision + (revision === t.revision ? "" : " · 새 판본 v" + t.revision)}
@@ -799,7 +806,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
         </View>}
       </View>}
       {projects.length > 0 &&
-        (!tid || (t && !t.parent_id && t.status !== "done" && !active)) &&
+        (!tid || (t && !t.parent_id && !frozen && !active)) &&
         button(tid ? "하위 카드로 분할" : "카드 만들기", () => {
           setNewProject(t?.project_id ?? pid);
           setNewCard((v) => !v);
@@ -847,9 +854,9 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {t && (
         <View style={{ gap: 12 }}>
           <View style={detailCard}>
-            {heading(t.status === "done" ? "저장된 본문" : "본문 편집")}
+            {heading(frozen ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
-            {t.status !== "done" && (
+            {!frozen && (
               <View accessibilityRole="radiogroup" accessibilityLabel="작업 등급" style={{ gap: 6 }}>
                 <Text style={fieldLabel}>작업 등급 선택</Text>
                 <View style={row}>
@@ -872,7 +879,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 </View>
               </View>
             )}
-            {t.status !== "done" && (
+            {!frozen && (
               <View style={row}>
                 {button(
                   "본문 저장",
@@ -904,7 +911,33 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               </View>
             )}
           </View>
-          {t.status === "done" && (cleanup?.id !== t.id
+          {completion && frozen && <View style={detailCard}>
+            {heading(t.status === "done" ? "완료 근거" : "사용자 판단 대기")}
+            {!decision && t.completion_kind !== "result" && <>
+              {field("개발 반영 대상 (한 줄에 저장소 | 출발 브랜치 | 검수 커밋 | 대상 브랜치)", targetLines, setTargetLines, true)}
+              {button("병합 방식 요청", () => void act(async () => {
+                await call({ op: "run.requestCompletion", args: { id: completion.run_id, kind: "development", target_lines: targetLines } });
+              }))}
+            </>}
+            {!decision && t.completion_kind !== "development" && button("비개발 결과 확인 요청", () => void act(async () => {
+              await call({ op: "run.requestCompletion", args: { id: completion.run_id, kind: "result" } });
+            }))}
+            {decision && line(decision.context.review_summary ?? decision.impact)}
+            {decision && line(decision.answer ? "사용자 결정 · " + decision.answer : "내 결정에서 응답하세요.")}
+            {decision?.answer === "보류" && button("판단 재개", () => void act(async () => {
+              await call({ op: "decision.resume", args: { id: decision.id } });
+            }))}
+            {decision && !completion.completed_at && ["직접 병합", "PR 생성"].includes(decision.answer ?? "") && <>
+              {decision.answer === "PR 생성" && field("대상 순서대로 PR URL (한 줄에 하나)", pullRequests, setPullRequests, true)}
+              {button("대상 반영 확인", () => void act(async () => {
+                await call({ op: "run.verifyCompletion", args: { id: decision.id,
+                  pr_urls: decision.answer === "PR 생성" ? (pullRequests.trim() ? split(pullRequests) : completion.pr_urls ?? []) : [] } });
+              }), { tone: "primary" })}
+            </>}
+            {completion.error && line(completion.error)}
+            {completion.completed_at && line(JSON.stringify(completion.proof, null, 2))}
+          </View>}
+          {t.can_cleanup && (cleanup?.id !== t.id
             ? button("세션·워크트리 정리", () => void act(async () => {
                 const trees = cleanupCandidates.parse(await call({ op: "task.cleanupPreview", args: { id: t.id } }));
                 setCleanup({ id: t.id, trees, selected: [] });
@@ -932,7 +965,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 }, "정리를 마쳤습니다."), { tone: "danger" })}
                 {button("취소", () => setCleanup(null))}
               </View>)}
-          {!archived && t.status !== "done" && !active && (
+          {!archived && !frozen && !active && (
             <View style={detailCard}>
               {heading("작업 상태와 실행")}
               <View style={row}>
@@ -977,10 +1010,10 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           {!desktop && t.children.length > 0 && <View style={contextPanel}>
             {heading("하위 카드")}
             {t.children.filter((ch) => ch.status !== "done").map(childButton)}
-            {completedChildren.length > 0 && completedToggle(t.id, "완료된 하위 카드", completedChildren.length)}
+            {completedChildren.length > 0 && completedToggle(t.id, "인수된 하위 카드", completedChildren.length)}
             {expandedCompleted.has(t.id) && completedChildren.map(childButton)}
           </View>}
-          {!active && t.status !== "done" && (
+          {!active && !frozen && (
             <View style={detailCard}>
               {heading("선행 카드")}
               <View style={row}>
@@ -1015,7 +1048,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
           )}
           {active?.mode === "manual" &&
             active.state === "working" &&
-            !t.children.length && (
+            t.children.every((child) => child.status === "done") && (
               <View style={detailCard}>
                 {heading("실행 결과")}
                 {field("결과", result, setResult, true)}
@@ -1049,7 +1082,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               <View style={row}>
                 {["accept", "reject"].map((d) =>
                   button(
-                    d === "accept" ? "검증 완료" : "반려",
+                    d === "accept" ? (t.parent_id ? "하위 작업 인수" : "전체 검수 수락") : "반려",
                     () =>
                       void act(async () => {
                         await call({
@@ -1063,7 +1096,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               </View>
             </View>
           )}
-          {desktop && !t.parent_id && t.status !== "done" && (t.spec || t.decisions) && <View style={detailCard}>
+          {desktop && !t.parent_id && !frozen && (t.spec || t.decisions) && <View style={detailCard}>
             {heading(names.spec)}{line(t.spec || "—")}
             {heading(names.decisions)}{line(t.decisions || "—")}
           </View>}
@@ -1170,7 +1203,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 {parent.children.length > 0 && heading("하위 작업")}
                 {parent.children.filter((ch) => ch.status !== "done").map(childButton)}
                 {parent.children.some((ch) => ch.status === "done") &&
-                  completedToggle(parent.id, "완료된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
+                  completedToggle(parent.id, "인수된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
                 {expandedCompleted.has(parent.id) && parent.children.filter((ch) => ch.status === "done").map(childButton)}
               </ScrollView>
             )}
