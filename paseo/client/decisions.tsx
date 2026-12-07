@@ -3,6 +3,7 @@ import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
+import { Permissions } from "./permissions";
 
 type Decision = typeof userDecision._output;
 type Colors = PluginScreenProps["theme"]["colors"];
@@ -92,7 +93,7 @@ function Question({ item, colors, save }: {
   );
 }
 
-export function Decisions({ theme }: PluginScreenProps) {
+export function Decisions({ theme, host, navigation }: PluginScreenProps) {
   const call = useRpc(rpc);
   const [items, setItems] = useState<Decision[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -128,6 +129,7 @@ export function Decisions({ theme }: PluginScreenProps) {
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+      <Permissions key={host.id} theme={theme} host={host} navigation={navigation} />
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.foreground }}>{error}</Text>}
       {!loaded && !error && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
       {loaded && items.length === 0 && <Text style={{ color: colors.foreground }}>등록된 결정 질문이 없습니다.</Text>}
