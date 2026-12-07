@@ -87,7 +87,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 4:
+        if version != 5:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -101,8 +101,11 @@ class Store:
                 if version in (0, 1, 2, 3):
                     from .decisions import SCHEMA as DECISIONS_SCHEMA
                     self.db.execute(DECISIONS_SCHEMA)
-                    self.db.execute("PRAGMA user_version=4")
-                elif version != 4:
+                if version in (0, 1, 2, 3, 4):
+                    from .completion import SCHEMA as COMPLETION_SCHEMA
+                    self.db.execute(COMPLETION_SCHEMA)
+                    self.db.execute("PRAGMA user_version=5")
+                elif version != 5:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):
@@ -140,6 +143,7 @@ class Store:
         require(row, "카드를 찾을 수 없습니다.", "not_found")
         row.update(json.loads(row.pop("body")))
         row.setdefault("grade", "")
+        row.setdefault("completion_kind", "")
         row["after"] = [r[0] for r in self.db.execute(
             "SELECT predecessor FROM dependencies WHERE task_id=? ORDER BY predecessor", (id,))]
         return row
@@ -160,6 +164,14 @@ class Store:
         row["deliveries"] = self.rows(
             "SELECT id,kind,phase,attempts,error FROM jobs WHERE run_id=? ORDER BY rowid", id)
         return row
+
+    def can_cleanup(self, task):
+        if task["status"] != "done":
+            return False
+        if not task["parent_id"] or self.task(task["parent_id"])["status"] == "done":
+            return True
+        return not self.one("""SELECT 1 FROM completion_reviews c JOIN runs r ON r.id=c.run_id
+                               WHERE r.task_id=?""", task["id"])
 
     def active(self, task_id):
         row = self.one("""SELECT id FROM runs WHERE task_id=? AND mode!='plan'

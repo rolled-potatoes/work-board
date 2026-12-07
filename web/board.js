@@ -6,6 +6,7 @@ const states = {
   ready: "실행 대기",
   running: "진행 중",
   review: "검토",
+  awaiting: "사용자 판단 대기",
   done: "완료",
 };
 const modes = {
@@ -199,6 +200,9 @@ async function refresh() {
     renderDetail();
   }
 }
+function stageLabel(card) {
+  return card.parent_id && card.status === "done" ? "하위 작업 인수" : states[card.status];
+}
 function renderColumns() {
   const table = el("table");
   table.setAttribute("aria-label", "프로젝트와 상태별 카드");
@@ -241,11 +245,11 @@ function renderColumns() {
                 children.filter((c) => c.status === "done").length +
                 " / " +
                 children.length +
-                " 완료",
+                " 인수",
             ),
           );
         for (const child of children) {
-          const label = states[child.status] + " " + child.title;
+          const label = stageLabel(child) + " " + child.title;
           const line = el("small", label, "child-task");
           line.title = label;
           b.append(line);
@@ -403,7 +407,7 @@ function renderDetail() {
         r.mode !== "plan" && ["queued", "working", "review"].includes(r.state),
     );
   $("breadcrumb").textContent =
-    states[t.status] +
+    stageLabel(t) +
     (t.parent_id
       ? " / " + (cards.find((c) => c.id === t.parent_id)?.title || "하위 카드")
       : "");
@@ -413,11 +417,11 @@ function renderDetail() {
     t.revision === draftRevision
       ? "본문 v" + draftRevision
       : "새 판본 v" + t.revision + " · 다시 열어 변경을 확인하세요.";
-  const frozen = t.status === "done";
+  const frozen = ["awaiting", "done"].includes(t.status);
   for (const input of $("body-form").elements) input.disabled = frozen;
   const acts = $("task-actions");
   acts.replaceChildren();
-  if (frozen) renderCleanup(acts, t.id);
+  if (t.can_cleanup) renderCleanup(acts, t.id);
   if (t.parent_id)
     acts.append(action("상위 카드 열기", () => openCard(t.parent_id)));
   if (
@@ -434,12 +438,12 @@ function renderDetail() {
         action("실행 대기로", () => doAction("task.ready", { id: t.id })),
       );
     }
-    acts.append(action("직접 수행", () => start("manual")));
-    if (t.children.length)
+    if (t.can_start_manual) acts.append(action("직접 수행", () => start("manual")));
+    if (t.children.length && t.can_start_manual)
       acts.append(action("나머지 일괄 위임", () => start("batch")));
     else {
-      acts.append(action("개별 위임", () => start("delegate")));
-      if (t.parent_id)
+      if (!t.children.length && t.can_start_manual && t.owner !== "human") acts.append(action("개별 위임", () => start("delegate")));
+      if (t.parent_id && ["todo", "planning", "ready"].includes(t.status))
         acts.append(
           action(
             t.owner === "human" ? "사람 담당 해제" : "사람 담당 예약",
@@ -454,7 +458,7 @@ function renderDetail() {
   }
   const childBox = $("children");
   const childButton = (child) =>
-    action(child.title + " · " + states[child.status], () =>
+    action(child.title + " · " + stageLabel(child), () =>
       openCard(child.id),
     );
   const completed = t.children.filter((child) => child.status === "done");
@@ -463,7 +467,7 @@ function renderDetail() {
   );
   if (completed.length) {
     childBox.append(
-      completedToggle(t.id, "완료된 하위 카드", completed.length, renderDetail),
+      completedToggle(t.id, "인수된 하위 카드", completed.length, renderDetail),
     );
     if (expandedCompleted.has(t.id))
       childBox.append(...completed.map(childButton));
@@ -577,16 +581,65 @@ function renderDetail() {
   }
   for (const url of t.links) runs.append(resource(url), el("br"));
 }
+function renderCompletion(area, t) {
+  area.hidden = false;
+  const review = t.completion, decision = review.decision;
+  area.append(el("h3", t.status === "done" ? "완료 근거" : "사용자 판단 대기"));
+  if (!decision) {
+    const label = el("label", "개발 반영 대상 (한 줄에 저장소 | 출발 브랜치 | 검수 커밋 | 대상 브랜치)");
+    const targets = el("textarea");
+    if (t.completion_kind !== "result") {
+      label.append(targets);
+      area.append(label, action("병합 방식 요청", () => doAction("run.requestCompletion", {
+        id: review.run_id, kind: "development", target_lines: targets.value,
+      })));
+    }
+    if (t.completion_kind !== "development") area.append(action("비개발 결과 확인 요청", () =>
+      doAction("run.requestCompletion", { id: review.run_id, kind: "result" })));
+    return;
+  }
+  area.append(el("p", decision.context.review_summary || decision.impact, "prose"));
+  if (!decision.answer) {
+    area.append(el("p", decision.question));
+    const label = el("label", "결정 사유 (선택)"), reason = el("textarea");
+    label.append(reason);
+    area.append(label);
+    for (const choice of decision.options) area.append(action(choice, () =>
+      doAction("decision.answer", { id: decision.id, choice, ...(reason.value.trim() ? { reason: reason.value } : {}) })));
+  } else {
+    area.append(el("p", "사용자 결정 · " + decision.answer));
+    if (t.status === "awaiting" && decision.answer === "보류")
+      area.append(action("판단 재개", () => doAction("decision.resume", { id: decision.id })));
+    if (t.status === "awaiting" && ["직접 병합", "PR 생성"].includes(decision.answer)) {
+      const urls = el("textarea");
+      if (decision.answer === "PR 생성") {
+        const label = el("label", "대상 순서대로 PR URL (한 줄에 하나)");
+        urls.value = (review.pr_urls || []).join("\n");
+        label.append(urls);
+        area.append(label);
+      }
+      area.append(action("대상 반영 확인", () => doAction("run.verifyCompletion", {
+        id: decision.id, pr_urls: lines(urls.value),
+      })));
+    }
+  }
+  if (review.error) area.append(el("p", review.error, "error"));
+  if (review.completed_at) area.append(el("pre", JSON.stringify(review.proof, null, 2)));
+}
 function renderReview(t, r) {
-  const key = [t.id, r?.id, r?.state].join("/");
+  const key = JSON.stringify([t.id, r?.id, r?.state, t.status, t.completion]);
   if (key === reviewKey) return;
   reviewKey = key;
   const area = $("review-area");
   area.replaceChildren();
   area.hidden = true;
+  if (t.completion && ["awaiting", "done"].includes(t.status)) {
+    renderCompletion(area, t);
+    return;
+  }
   if (!r) return;
   let submit =
-    r.mode === "manual" && r.state === "working" && !t.children.length;
+    r.mode === "manual" && r.state === "working" && t.children.every((child) => child.status === "done");
   if (!submit && (r.state !== "review" || r.batch_id)) return;
   area.hidden = false;
   area.append(el("h3", submit ? "수행 결과 제출" : "결과 검토"));
@@ -611,7 +664,7 @@ function renderReview(t, r) {
   for (const [label, value] of submit
     ? [["검토 요청", "submit"]]
     : [
-        ["검증 완료", "accept"],
+        [t.parent_id ? "하위 작업 인수" : "전체 검수 수락", "accept"],
         ["반려", "reject"],
       ]) {
     const b = el("button", label);

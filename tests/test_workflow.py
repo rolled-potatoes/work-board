@@ -43,6 +43,10 @@ class WorkflowTest(unittest.TestCase):
     def verify(self, run, decision="accept", note="자료를 직접 확인"):
         return self.call("run.review", actor=run["batch_id"], id=run["id"], decision=decision, note=note)
 
+    def confirm(self, run):
+        decision = self.call("run.requestCompletion", id=run["id"], kind="result")
+        self.call("decision.answer", id=decision["id"], choice="결과 확인·완료")
+
     @patch("board.worker.exchange")
     def test_cleanup_only_archives_completed_cards_own_sessions(self, exchange):
         card = self.task("완료 카드")
@@ -53,6 +57,7 @@ class WorkflowTest(unittest.TestCase):
         manual = self.start(card, "manual")
         self.submit(manual)
         self.verify(manual)
+        self.confirm(manual)
         with self.assertRaises(BoardError):
             self.call("task.cleanup", id=card)
         self.store.db.execute("UPDATE jobs SET phase='done' WHERE target_id=?", (plan["id"],))
@@ -79,6 +84,7 @@ class WorkflowTest(unittest.TestCase):
         run = self.start(card, "manual")
         self.submit(run, result_links=[str(first / "missing"), second.as_uri(), str(repo), "https://example.org"])
         self.verify(run)
+        self.confirm(run)
         other = self.task("공유 카드")
         self.submit(self.start(other, "manual"), result_links=[str(first / "proof")])
         preview = self.call("task.cleanupPreview", id=card)
@@ -338,6 +344,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.start(card["id"], "manual", request_id="initial")["id"], run["id"])
         self.submit(revised)
         self.verify(revised)
+        self.assertEqual(self.store.task(card["id"])["status"], "awaiting")
+        self.confirm(revised)
         self.assertEqual(self.store.task(card["id"])["status"], "done")
         self.assertFalse(worker.pending(self.store))
 
@@ -368,7 +376,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(run["snapshot"]["task"]["grade"], "A")
         self.assertEqual(self.call("task.edit", id=root, expected_revision=3, grade="")["grade"], "")
         self.submit(run)
-        self.verify(run)
+        with self.assertRaises(BoardError) as stale:
+            self.verify(run)
+        self.assertEqual(stale.exception.code, "stale_revision")
+        self.verify(run, "reject", "변경된 판본 재검수")
+        replacement = self.start(root, "manual")
+        self.submit(replacement)
+        self.verify(replacement)
         with self.assertRaises(BoardError):
             self.call("task.edit", id=root, expected_revision=4, grade="C")
         self.assertEqual(self.call("run.show", id=run["id"])["snapshot"]["task"]["grade"], "A")
@@ -463,7 +477,7 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(BoardError, "담당 범위"):
             self.call("run.review", actor=batch["id"], id=batch["id"], decision="accept", note="스스로 완료")
         self.verify(parent)
-        self.assertEqual(self.store.task(root)["status"], "done")
+        self.assertEqual(self.store.task(root)["status"], "awaiting")
 
     def test_parent_handoff_keeps_existing_human_child_and_execution(self):
         parent = self.task("개인 기획")

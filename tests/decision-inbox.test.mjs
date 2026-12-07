@@ -6,7 +6,11 @@ import { listPending } from "../paseo/shared/permissions.ts";
 import { watchQuestions } from "../paseo/server/question-watcher.ts";
 
 test("one host snapshot for menu and panel, including partial errors and saved answers", async () => {
-  let questions = [{ id: "review", answer: null }, { id: "review", answer: null }];
+  let questions = [
+    { id: "review", answer: null, context: {} },
+    { id: "review", answer: null, context: {} },
+    { id: "previous", answer: null, context: { superseded_by: "review" } },
+  ];
   let permissions = [{ agentId: "A", request: { id: "1" } }];
   let reads = 0;
   let offline = false;
@@ -46,7 +50,7 @@ test("first failure, independent host and late response after changing host", as
   hide();
   const close = b.subscribe(() => {});
   try {
-    finish([{ id: "late", answer: null }]);
+    finish([{ id: "late", answer: null, context: {} }]);
     await settle();
     assert.equal(inboxLabel(b.snapshot()), "내 결정 (갱신 지연)");
     assert.equal(a.snapshot().questions, undefined);
@@ -56,10 +60,17 @@ test("first failure, independent host and late response after changing host", as
 test("one attempt per new ID, including equal totals, batched questions, failure, restart and recovery", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
   let ids = ["review", "review"];
+  let superseded = [];
   let failed = false;
   let sendStatus = "sent";
   const calls = [];
-  const read = async () => { if (failed) throw Error("offline"); return ids; };
+  const read = async () => {
+    if (failed) throw Error("offline");
+    return [
+      ...ids.map(id => ({ id, answer: null, context: {} })),
+      ...superseded.map(id => ({ id, answer: null, context: { superseded_by: "new" } })),
+    ];
+  };
   const notifications = { async send(input) {
     calls.push(input);
     if (sendStatus === "unknown") throw Error();
@@ -69,6 +80,9 @@ test("one attempt per new ID, including equal totals, batched questions, failure
   const tick = async () => { t.mock.timers.tick(10_000); await settle(); };
   try {
     await settle();
+    assert.equal(calls.length, 0);
+    superseded = ["obsolete"];
+    await tick();
     assert.equal(calls.length, 0);
     ids = ["new", "new"];
     await tick();
@@ -113,7 +127,7 @@ test("reopening a hidden menu refreshes input permissions from every page, inclu
     return { entries: [entry("visible"), ...(background ? [entry("background")] : [])], pageInfo: { hasMore: false } };
   } };
   const inbox = createInbox({
-    questions: async () => [{ id: "question", answer: null }], permissions: () => listPending(agents),
+    questions: async () => [{ id: "question", answer: null, context: {} }], permissions: () => listPending(agents),
   });
   const remove = inbox.subscribe(() => {});
   await settle();

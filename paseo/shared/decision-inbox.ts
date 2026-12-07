@@ -3,6 +3,10 @@ import { permissionKey, type Pending } from "./permissions.ts";
 
 export type Decision = typeof userDecision._output;
 
+export function isPendingQuestion(item: Pick<Decision, "answer" | "context">) {
+  return item.answer === null && !item.context.superseded_by;
+}
+
 type Sources = {
   questions: () => Promise<Decision[]>;
   permissions: () => Promise<Pending[]>;
@@ -31,7 +35,7 @@ export function createInbox(sources: Sources) {
 
   function publish(next: Snapshot) {
     if (!next.questionError && !next.permissionError && next.questions && next.permissions) {
-      next.count = next.questions.filter(item => item.answer === null).length + next.permissions.length;
+      next.count = next.questions.filter(isPendingQuestion).length + next.permissions.length;
     }
     state = next;
     for (const listener of listeners) listener();

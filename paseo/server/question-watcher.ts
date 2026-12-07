@@ -1,8 +1,9 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { isPendingQuestion, type Decision } from "../shared/decision-inbox.ts";
 
 const interval = 10_000;
 
-export function watchQuestions(read: () => Promise<string[]>,
+export function watchQuestions(read: () => Promise<Pick<Decision, "id" | "answer" | "context">[]>,
   notifications: PluginServerContext["notifications"]) {
   const seen = new Set<string>();
   let baseline = true;
@@ -14,7 +15,8 @@ export function watchQuestions(read: () => Promise<string[]>,
     try {
       // A suspended daemon resumes with a baseline, even if the database is healthy.
       const resumed = Date.now() - nextPoll > interval;
-      const ids = new Set(await read());
+      const questions = await read();
+      const ids = new Set(questions.filter(isPendingQuestion).map(item => item.id));
       if (stopped) return;
       const fresh = [];
       for (const id of ids) {

@@ -74,7 +74,12 @@ class SurfaceTest(unittest.TestCase):
         r=self.web("run.start",{"task_id":t["id"],"mode":"manual"})
         self.cli("run","submit",r["id"],"한 줄","목적과 비교")
         self.web("run.review",{"id":r["id"],"decision":"accept","note":"검증"})
-        self.assertEqual(self.cli("task","show",t["id"])["status"],"done")
+        self.assertEqual(self.cli("task","show",t["id"])["status"],"awaiting")
+        decision = self.cli("run", "requestCompletion", r["id"], "result")
+        saved = self.mcp({"id": 1, "method": "tools/call", "params": {"name": "decision_answer",
+                         "arguments": {"id": decision["id"], "choice": "결과 확인·완료"}}})
+        self.assertFalse(saved[0]["result"].get("isError"))
+        self.assertEqual(self.web("task.show", {"id": t["id"]})["status"], "done")
         self.assertFalse((self.dir / "board.db.executor").exists())
         for headers in [{"Origin":"https://unrelated.invalid"},{"Host":"unrelated.invalid"}]:
             with self.assertRaises(urllib.error.HTTPError) as failure:
@@ -125,4 +130,4 @@ class SurfaceTest(unittest.TestCase):
         data=json.loads((self.dir/"board.db.executor").read_text())
         self.assertEqual(len(data["agents"]),4)
         self.assertEqual(len(data["messages"]),7)
-        self.assertEqual(self.cli("task","show",parent["id"])["status"],"done")
+        self.assertEqual(self.cli("task","show",parent["id"])["status"],"awaiting")

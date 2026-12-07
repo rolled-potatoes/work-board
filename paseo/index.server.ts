@@ -61,8 +61,8 @@ export default function contribute(server: PluginServerContext) {
     return state.paths ?? null;
   });
   const stop = watchQuestions(async () => {
-    const items = userDecision.pick({ id: true, answer: true }).array().parse(await call({ op: "decision.list", args: {} }));
-    return items.filter(item => item.answer === null).map(item => item.id);
+    const rows = await call({ op: "decision.list", args: {} });
+    return userDecision.pick({ id: true, answer: true, context: true }).array().parse(rows);
   }, server.notifications);
   return () => { stop(); selections.clear(); };
 }

@@ -1,8 +1,9 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, cleanup, decisions, deletion, workflow
+from . import cards, cleanup, completion, decisions, deletion, workflow
 from .db import BoardError, now, require
+from .integration import FIELDS as TARGET_FIELDS
 
 
 def projects(s, status="active"):
@@ -62,15 +63,19 @@ OPERATIONS = {
     "run.show": (("id",), (), lambda s, id: s.run(id)),
     "run.list": (("task_id",), (), runs),
     "run.submit": (("id", "result", "evidence"), ("result_links",), workflow.submit),
-    "run.review": (("id", "decision", "note"), (), workflow.review),
+    "run.review": (("id", "decision", "note"), ("kind", "targets", "po_chat_url", "prior_decision"), workflow.review),
+    "run.reworkChildren": (("id", "child_ids"), (), completion.rework_children),
+    "run.requestCompletion": (("id", "kind"), ("targets", "target_lines", "po_chat_url", "prior_decision", "replaces"), completion.prepare),
+    "run.verifyCompletion": (("id",), ("pr_urls",), completion.verify),
+    "decision.resume": (("id",), (), completion.resume),
     "run.resume": (("id",), (), resume),
     "decision.register": (("request_id", "task_id", "question", "impact", "recommendation", "po_chat_url", "options"),
                           ("run_id",), decisions.register),
     "decision.list": ((), (), decisions.list_all),
-    "decision.answer": (("id",), ("choice", "answer"), decisions.answer),
+    "decision.answer": (("id",), ("choice", "answer", "reason"), decisions.answer),
     "decision.retry": (("id",), (), decisions.retry),
 }
-LISTS = {"after", "links", "result_links", "work_paths", "worktrees", "options"}
+LISTS = {"after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
 READS = {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
@@ -81,7 +86,10 @@ def schema(name):
     required, optional, _ = OPERATIONS[name]
     props = {}
     for key in required + optional:
-        if key in LISTS:
+        if key == "targets":
+            props[key] = {"type": "array", "items": {"type": "object", "required": list(TARGET_FIELDS),
+                          "additionalProperties": False, "properties": {k: {"type": "string"} for k in TARGET_FIELDS}}}
+        elif key in LISTS:
             props[key] = {"type": "array", "items": {"type": "string"}}
         elif key == "expected_revision":
             props[key] = {"type": "integer", "minimum": 1}
@@ -99,7 +107,9 @@ def validate(name, args):
     require(set(spec["required"]) <= args.keys() <= spec["properties"].keys(),
             "필수 인자 또는 인자 이름을 확인하세요.", "invalid")
     for key, val in args.items():
-        if key in LISTS:
+        if key == "targets":
+            ok = isinstance(val, list)
+        elif key in LISTS:
             ok = isinstance(val, list) and all(isinstance(x, str) for x in val)
         elif key == "expected_revision":
             ok = type(val) is int and val > 0
@@ -131,6 +141,16 @@ def authorize(s, actor, name, args):
     if name == "decision.register" and run["mode"] in ("plan", "batch"):
         if run["executor"] == "paseo" and in_scope(args["task_id"]) and run["chat_url"] == args["po_chat_url"]:
             return
+    if run["mode"] == "plan" and run["executor"] == "paseo" and run["chat_url"]:
+        if name == "run.requestCompletion" and s.run(args["id"])["task_id"] == card_id:
+            if args.get("po_chat_url", run["chat_url"]) == run["chat_url"]:
+                return
+        if name in ("run.verifyCompletion", "run.reworkChildren"):
+            item = decisions.show(s, args["id"])
+            if item["context"]["task_id"] == card_id and item["po_chat_url"] == run["chat_url"]:
+                return
+        if name == "run.review" and in_scope(s.run(args["id"])["task_id"]) and not s.run(args["id"])["batch_id"]:
+            return
     if name == "run.submit" and args["id"] == actor and run["mode"] == "delegate":
         return
     if name == "run.review" and run["mode"] == "batch" and s.run(args["id"])["batch_id"] == actor:
@@ -150,6 +170,9 @@ def invoke(s, name, args, *, actor=None, wake=True):
     inherited = os.environ.get("WORKBOARD_RUN_ID")
     require(not actor or not inherited or actor == inherited, "다른 실행의 담당자로 변경할 수 없습니다.", "forbidden")
     actor = inherited or actor
+    if name == "run.verifyCompletion":
+        authorize(s, actor, name, args)
+        return completion.verify(s, **args)
     if name == "task.cleanup":
         authorize(s, actor, name, args)
         return cleanup.cleanup(s, **args)
