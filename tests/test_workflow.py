@@ -373,6 +373,31 @@ class WorkflowTest(unittest.TestCase):
             self.call("task.edit", id=root, expected_revision=4, grade="C")
         self.assertEqual(self.call("run.show", id=run["id"])["snapshot"]["task"]["grade"], "A")
 
+    def test_planning_instructions_only_reach_the_planner(self):
+        card = self.task("검토할 초안")
+        plan = self.start(card, "plan")
+        job = self.store.one("SELECT * FROM jobs WHERE run_id=?", plan["id"])
+        request = worker.request_for(self.store, job)
+        self.assertTrue(request["use_mcp"])
+        prompt = request["prompt"].split(worker.FOLDER_INSTRUCTION)[0]
+        for requirement in (
+            "역할: 기획", "planning/role.md", "planning/persistence.md", "planning/files.md",
+            "planning/brief.md", "decisions.md", "session.md", "근거·범위·인수조건·미결정",
+            "expected_revision", "grade", "task_show", "decision_register", "run_show",
+            "[기획 검토]", "착수 승인·수정 요청·보류", "context.task_revision",
+            "수정 중에는 등록을 유예", "승인 후에도 저장과 검토 인계로 종료",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, prompt)
+
+        delegated = self.start(self.task("작업"), "delegate")
+        for message in (worker.launch_prompt(delegated), worker.review_prompt(delegated)):
+            instructions = message.split(worker.FOLDER_INSTRUCTION)[0]
+            self.assertNotIn("역할: 기획", instructions)
+            self.assertNotIn("references/planning/", instructions)
+        self.assertIn("워크보드 작업자", worker.launch_prompt(delegated))
+        self.assertIn("일괄 검증", worker.review_prompt(delegated))
+
     def test_plan_scope_and_frozen_project_and_parent_revisions(self):
         root = self.task("기획")
         plan = self.start(root, "plan")
