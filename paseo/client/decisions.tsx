@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useSyncExternalStore, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
+import type { Inbox } from "../shared/decision-inbox";
 import { Permissions } from "./permissions";
 
 type Decision = typeof userDecision._output;
@@ -93,46 +94,24 @@ function Question({ item, colors, save }: {
   );
 }
 
-export function Decisions({ theme, host, navigation }: PluginScreenProps) {
+export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps & { inbox: Inbox }) {
   const call = useRpc(rpc);
-  const [items, setItems] = useState<Decision[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const [version, reload] = useState(0);
+  const { questions, questionError: error, permissions, permissionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
+  const items = questions ?? [];
   const colors = theme.colors;
 
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function load() {
-      try {
-        const next = userDecision.array().parse(await call({ op: "decision.list", args: {} }));
-        if (!active) return;
-        setItems(next);
-        setLoaded(true);
-        setError("");
-      } catch (e) {
-        if (active) setError(String(e));
-      } finally {
-        if (active) timer = setTimeout(load, 4000);
-      }
-    }
-    void load();
-    return () => { active = false; clearTimeout(timer); };
-  }, [call, version]);
-
   async function save(op: "decision.answer" | "decision.retry", args: Record<string, string>) {
-    const saved = userDecision.parse(await call({ op, args }));
-    setItems((current) => current.map((item) => item.id === saved.id ? saved : item));
-    reload((n) => n + 1);
+    inbox.applyQuestion(userDecision.parse(await call({ op, args })));
+    await inbox.refresh();
   }
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-      <Permissions key={host.id} theme={theme} host={host} navigation={navigation} />
+      <Permissions key={host.id} theme={theme} host={host} navigation={navigation}
+        pending={permissions} error={permissionError} inbox={inbox} />
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.foreground }}>{error}</Text>}
-      {!loaded && !error && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
-      {loaded && items.length === 0 && <Text style={{ color: colors.foreground }}>등록된 결정 질문이 없습니다.</Text>}
+      {!questions && !error && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
+      {questions && items.length === 0 && <Text style={{ color: colors.foreground }}>등록된 결정 질문이 없습니다.</Text>}
       {[false, true].map((answered) => {
         const group = items.filter((item) => (item.answer !== null) === answered);
         return group.length > 0 && (

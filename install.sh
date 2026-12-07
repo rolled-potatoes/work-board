@@ -56,10 +56,11 @@ with open(sys.argv[1]) as f:
     if json.load(f).get("pluginsEnabled") is not True:
         sys.exit("Paseo 설정에서 신뢰 플러그인을 활성화한 뒤 --paseo 설치를 실행하세요.")
 PY
-mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared"
+mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 install -m 644 "$src"/runner/*.mjs "$src"/runner/package*.json "$dst/runner/"
 install -m 644 "$src"/paseo/*.{json,md,tsx,ts} "$dst/paseo/"
 install -m 644 "$src"/paseo/client/*.tsx "$dst/paseo/client/"
+install -m 644 "$src"/paseo/server/*.ts "$dst/paseo/server/"
 install -m 644 "$src"/paseo/shared/*.ts "$dst/paseo/shared/"
 
 dependencies() {

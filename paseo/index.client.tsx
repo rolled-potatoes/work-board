@@ -1,3 +1,8 @@
+import { useSyncExternalStore } from "react";
+import { getPaseoClient } from "@getpaseo/plugin/client";
+import { createInbox, inboxLabel, type Inbox } from "./shared/decision-inbox";
+import { rpc, userDecision } from "./shared/board";
+import { listPending } from "./shared/permissions";
 import type {
   PluginClientContext,
   PluginSidebarItemProps,
@@ -16,11 +21,12 @@ function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
     />
   );
 }
-function DecisionItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+function DecisionItem({ currentScreen, openScreen, inbox }: PluginSidebarItemProps & { inbox: Inbox }) {
+  const state = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
   return (
     <SidebarRow
       icon="Columns3"
-      label="내 결정"
+      label={inboxLabel(state)}
       active={currentScreen?.screenId === "decisions"}
       onPress={() => openScreen({ screenId: "decisions" })}
     />
@@ -28,6 +34,18 @@ function DecisionItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 }
 
 export default function contribute(client: PluginClientContext) {
+  const inboxes = new Map<string, Inbox>();
+  function inboxFor(hostId: string) {
+    let inbox = inboxes.get(hostId);
+    if (!inbox) {
+      inbox = createInbox({
+        questions: async () => userDecision.array().parse(await client.rpc(rpc, { op: "decision.list", args: {} })),
+        permissions: async () => listPending(getPaseoClient(hostId).agents),
+      });
+      inboxes.set(hostId, inbox);
+    }
+    return inbox;
+  }
   client.addScreen({
     id: "board",
     title: "작업 보드",
@@ -41,12 +59,12 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({
     id: "decisions",
     title: "내 결정",
-    Component: (props) => <Decisions key={props.host.id} {...props} />,
+    Component: (props) => <Decisions key={props.host.id} {...props} inbox={inboxFor(props.host.id)} />,
   });
   client.addSidebarHeaderItem({
     id: "decisions",
     title: "내 결정",
-    Component: DecisionItem,
+    Component: props => <DecisionItem {...props} inbox={inboxFor(props.host.id)} />,
   });
   return () => {};
 }

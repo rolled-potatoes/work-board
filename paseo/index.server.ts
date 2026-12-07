@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { RpcInput } from "@getpaseo/plugin";
-import { folderResult, pickFolder, rpc } from "./shared/board";
+import { watchQuestions } from "./server/question-watcher";
+import { folderResult, pickFolder, rpc, userDecision } from "./shared/board";
 
 // Only the installed command receives board data, as JSON on stdin.
 async function call(input: RpcInput<typeof rpc> | { op: "folder.pick"; args: RpcInput<typeof pickFolder> }) {
@@ -59,5 +60,9 @@ export default function contribute(server: PluginServerContext) {
     if (state.error) throw new Error(state.error);
     return state.paths ?? null;
   });
-  return () => selections.clear();
+  const stop = watchQuestions(async () => {
+    const items = userDecision.pick({ id: true, answer: true }).array().parse(await call({ op: "decision.list", args: {} }));
+    return items.filter(item => item.answer === null).map(item => item.id);
+  }, server.notifications);
+  return () => { stop(); selections.clear(); };
 }

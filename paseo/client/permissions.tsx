@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { checkPermission, describe, listPending, permissionKey, type Check, type Pending } from "../shared/permissions";
+import type { Inbox } from "../shared/decision-inbox";
+import { checkPermission, describe, permissionKey, type Check, type Pending } from "../shared/permissions";
 
-type Props = Pick<PluginScreenProps, "host" | "navigation" | "theme">;
+type Props = Pick<PluginScreenProps, "host" | "navigation" | "theme"> & {
+  pending?: Pending[]; error: string; inbox: Inbox;
+};
 type Feedback = Pick<Check, "message" | "blocked">;
 type Colors = Props["theme"]["colors"];
 
@@ -56,55 +59,34 @@ function RequestCard({ item, colors, busy, check, onCheck, onOpen }: {
   </View>;
 }
 
-export function Permissions({ host, navigation, theme: { colors } }: Props) {
-  const [items, setItems] = useState<Pending[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
+export function Permissions({ host, navigation, theme: { colors }, pending, error, inbox }: Props) {
+  const items = pending ?? [];
   const [notice, setNotice] = useState("");
   const [checks, setChecks] = useState<Record<string, Feedback>>({});
   const locks = useRef(new Set<string>());
-  const epoch = useRef(0);
   const mounted = useRef(false);
   const [busy, setBusy] = useState(new Set<string>());
 
   useEffect(() => {
-    let active = true;
     mounted.current = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      const start = epoch.current;
-      try {
-        const next = await listPending(getPaseoClient(host.id).agents);
-        if (active && start === epoch.current) {
-          // A targeted refresh owns its row until it finishes.
-          const locked = new Set(locks.current);
-          setItems(old => [...next.filter(i => !locked.has(permissionKey(i))),
-            ...old.filter(i => locked.has(permissionKey(i)))]);
-          const present = new Set([...locked, ...next.map(permissionKey)]);
-          setChecks(old => Object.fromEntries(Object.entries(old).filter(([key]) => present.has(key))));
-          setError("");
-          setLoaded(true);
-        }
-      } catch (e) {
-        if (active) setError("권한 요청을 조회하지 못했습니다. " + String(e));
-      } finally {
-        if (active) timer = setTimeout(poll, 4000);
-      }
-    }
-    void poll();
-    return () => { active = false; mounted.current = false; clearTimeout(timer); };
-  }, [host.id]);
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!pending) return;
+    const present = new Set(pending.map(permissionKey));
+    setChecks(old => Object.fromEntries(Object.entries(old).filter(([key]) => present.has(key))));
+  }, [pending]);
 
   async function check(item: Pending, actionId?: string) {
     const key = permissionKey(item);
     if (locks.current.has(key)) return;
     locks.current.add(key);
-    epoch.current++;
     setBusy(new Set(locks.current));
     try {
       const result = await checkPermission(getPaseoClient(host.id).agents, item, actionId, () => mounted.current);
       if (!mounted.current) return;
-      setItems(old => old.flatMap(row => permissionKey(row) === key ? result.item ? [result.item] : [] : [row]));
+      inbox.applyPermission(item, result.item);
       if (!result.item) setNotice(result.message);
       setChecks(old => {
         const next = { ...old };
@@ -115,7 +97,7 @@ export function Permissions({ host, navigation, theme: { colors } }: Props) {
     } catch (e) {
       if (mounted.current) setChecks(old => ({ ...old, [key]: { blocked: true, message: "상태 확인 실패 · " + String(e) } }));
     } finally {
-      epoch.current++;
+      await inbox.refresh();
       locks.current.delete(key);
       if (mounted.current) setBusy(new Set(locks.current));
     }
@@ -133,7 +115,7 @@ export function Permissions({ host, navigation, theme: { colors } }: Props) {
     {!!notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.foreground }}>{notice}</Text>}
     {!!error && <Text accessibilityRole="alert" style={{ color: colors.foreground }}>{error}</Text>}
     {!error && !items.length && <Text style={{ color: colors.foregroundMuted }}>
-      {loaded ? "대기 중인 권한 요청이 없습니다." : "권한 요청을 불러오는 중…"}</Text>}
+      {pending ? "대기 중인 권한 요청이 없습니다." : "권한 요청을 불러오는 중…"}</Text>}
     {items.map(item => {
       const key = permissionKey(item);
       return <RequestCard key={key} item={item} colors={colors} busy={busy.has(key)} check={checks[key]}
