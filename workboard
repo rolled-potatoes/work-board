@@ -12,7 +12,7 @@ from board.db import BoardError, Store, dump
 def parser():
     p = argparse.ArgumentParser(prog="workboard", description="개인 프로젝트와 카드 작업 보드")
     groups = p.add_subparsers(dest="group", required=True)
-    for group in ("project", "task", "run"):
+    for group in ("project", "task", "run", "decision"):
         commands = groups.add_parser(group).add_subparsers(dest="verb", required=True)
         for name, (required, optional, _) in OPERATIONS.items():
             prefix, verb = name.split(".")
