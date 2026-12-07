@@ -64,6 +64,7 @@ export const project = z.object({
   cwd: z.string().nullable(),
   work_paths: z.array(z.string()),
 });
+export const grades = ["", "A", "B", "C", "D"] as const;
 export const card = z.object({
   id: z.string(),
   project_id: z.string(),
@@ -77,6 +78,7 @@ export const card = z.object({
   decisions: z.string(),
   instruction: z.string(),
   acceptance: z.string(),
+  grade: z.enum(grades).default(""),
   links: z.array(z.string()),
   after: z.array(z.string()),
   owner: z.string().nullable(),

@@ -67,6 +67,11 @@ def launch_prompt(run):
                 "필요한 판단은 이 대화에서 사용자에게 묻고, 제안과 확정 결정을 구분하세요. "
                 "카드가 기록 원본입니다. 연결한 workboard MCP의 task_show로 현재 판본을 읽고, "
                 "명시적으로 합의한 왜·무엇·명세·결정과 이유·지시·인수조건을 task_edit로 저장하세요. "
+                "합의한 카드의 주된 결과를 읽고 작업 등급 하나를 판정하세요. "
+                "A는 구조·책임 경계를 결정하는 일, B는 구조가 정해져 있고 업무·기술 설계가 필요한 일, "
+                "C는 수정 범위나 완료 조건이 정해진 간단한 구현·수정, D는 단순 리서치·자료 정리·요약입니다. "
+                "무엇을 완료해야 하는지를 근거로 판정하고 사용자에게 근거를 한 문장으로 설명하세요. "
+                "현재 판본의 expected_revision과 grade를 task_edit에 보내고 task_show로 저장값을 확인하세요. "
                 "분할은 task_create(parent_id)와 task_depend를 사용하세요. 저장 후 실행을 시작하지 마세요.\n" + snap)
     return (f"현재 역할은 워크보드 작업자입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/worker.md를 먼저 읽으세요. 카드 {run['task_id']}, 실행 {run['id']}의 담당자입니다. 아래 고정 판본과 검증된 선행 결과로 "
             "지시를 직접 수행하고 인수조건을 확인하세요. 다른 담당자의 변경을 보존하세요. "

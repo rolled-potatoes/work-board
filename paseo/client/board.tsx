@@ -13,6 +13,7 @@ import {
   detail,
   pickFolder,
   folderResult,
+  grades,
   project,
   rpc,
   run,
@@ -35,6 +36,7 @@ const blank = {
   title: "",
   instruction: "",
   acceptance: "",
+  grade: "" as Card["grade"],
   why: "",
   what: "",
   spec: "",
@@ -62,6 +64,7 @@ const split = (str: string) =>
     .split("\n")
     .map((v) => v.trim())
     .filter(Boolean);
+const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
 type Visit = { id: string; x: number; y: number; expandedRun: string; sections?: Record<string, boolean> };
 const visit = (id: string): Visit => ({ id, x: 0, y: 0, expandedRun: "" });
@@ -468,7 +471,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
   const completedChildren =
     t?.children.filter((child) => child.status === "done") ?? [];
   const childButton = (ch: Card) =>
-    button(ch.title + " · " + stages[ch.status], () => openCard(ch.id), ch.id);
+    button(ch.title + " · " + stages[ch.status] + " · " + gradeLabel(ch.grade), () => openCard(ch.id), ch.id);
   const peers = t
     ? cards.filter((v) => v.project_id === t.project_id && v.id !== t.id && v.parent_id === t.parent_id)
     : [];
@@ -624,10 +627,12 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                       const children = cards.filter((child) => child.parent_id === task.id);
                       return <View key={task.id} style={box}>
                         {button(task.title, () => openCard(task.id), task.id)}
+                        {line(gradeLabel(task.grade))}
                         {children.length > 0 && line("하위 " + children.filter((ch) => ch.status === "done").length + "/" + children.length + " 완료")}
                         {children.map((ch) => <Pressable key={ch.id} accessibilityRole="button"
-                          accessibilityLabel={ch.title} disabled={busy} onPress={() => openCard(ch.id)}>
-                          <Text numberOfLines={1} style={{ color: c.foreground }}>{stages[ch.status] + " · " + ch.title}</Text>
+                          accessibilityLabel={ch.title + " · " + gradeLabel(ch.grade)} disabled={busy} onPress={() => openCard(ch.id)}>
+                          {line(stages[ch.status] + " · " + ch.title)}
+                          {line(gradeLabel(ch.grade))}
                         </Pressable>)}
                       </View>;
                     })}
@@ -660,8 +665,28 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
               revision +
               (revision === t.revision ? "" : " · 새 판본 v" + t.revision),
           )}
+          {line(gradeLabel(t.grade), true)}
           <View style={box}>
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
+            {t.status !== "done" && (
+              <View accessibilityRole="radiogroup" accessibilityLabel="작업 등급" style={{ gap: 6 }}>
+                {line("작업 등급 선택")}
+                <View style={row}>
+                  {grades.map((grade) => {
+                    const checked = draft.grade === grade;
+                    return (
+                      <Pressable key={grade} accessibilityRole="radio" accessibilityLabel={grade || "미지정"}
+                        aria-checked={checked}
+                        accessibilityState={{ checked, disabled: busy }} disabled={busy}
+                        onPress={() => setDraft((current) => ({ ...current, grade }))}
+                        style={{ paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: c.border, borderRadius: 6 }}>
+                        {line((checked ? "✓ " : "") + (grade || "미지정"), checked)}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
             {t.status !== "done" && (
               <View style={row}>
                 {button(
@@ -676,6 +701,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                           ]),
                         ),
                         id: t.id,
+                        grade: draft.grade,
                         links: split(draft.links),
                         expected_revision: revision,
                       };

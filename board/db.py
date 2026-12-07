@@ -139,6 +139,7 @@ class Store:
         row = self.one("SELECT * FROM tasks WHERE id=?", id)
         require(row, "카드를 찾을 수 없습니다.", "not_found")
         row.update(json.loads(row.pop("body")))
+        row.setdefault("grade", "")
         row["after"] = [r[0] for r in self.db.execute(
             "SELECT predecessor FROM dependencies WHERE task_id=? ORDER BY predecessor", (id,))]
         return row
