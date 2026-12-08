@@ -38,7 +38,8 @@ def list_all(s):
         "SELECT * FROM decisions ORDER BY answer IS NOT NULL, rowid DESC")]
 
 
-def register(s, request_id, task_id, question, impact, options, recommendation, po_chat_url, run_id=None, *, local=False):
+def register(s, request_id, task_id, question, impact, options, recommendation, po_chat_url, run_id=None, *, detail=None, local=False):
+    detail = text(detail) if detail is not None else None
     request_id, question, impact, recommendation = map(text, (request_id, question, impact, recommendation))
     options = [text(option) for option in options]
     require(options and len(set(options)) == len(options), "서로 다른 제안을 입력하세요.", "invalid")
@@ -49,8 +50,9 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
         previous = record(previous)
         require(
             (previous["context"]["task_id"], previous["context"]["run_id"], previous["question"],
-             previous["impact"], previous["options"], previous["recommendation"], previous["po_chat_url"])
-            == (task_id, run_id, question, impact, options, recommendation, po_chat_url),
+             previous["impact"], previous["options"], previous["recommendation"], previous["po_chat_url"],
+             previous["context"].get("detail"))
+            == (task_id, run_id, question, impact, options, recommendation, po_chat_url, detail),
             "같은 등록 키에 다른 질문 또는 연결 정보가 저장되어 있습니다.",
         )
         return previous
@@ -64,6 +66,8 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
         "task_id": task["id"], "task_title": task["title"],
         "task_revision": task["revision"], "run_id": run_id,
     }
+    if detail is not None:
+        context["detail"] = detail
     id = uid()
     s.db.execute("""INSERT INTO decisions
                     (id,request_id,context,question,impact,options,recommendation,po_chat_url,created_at)

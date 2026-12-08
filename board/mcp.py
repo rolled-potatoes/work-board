@@ -41,7 +41,7 @@ DESCRIPTIONS = {
     "run.verifyCompletion": "PO: re-read each agreed target for this decision ID. Supply ordered PR URLs for PR creation decisions. Check completed_at and error.",
     "decision.resume": "User: reopen a held completion decision by its ID.",
     "run.resume": "Wake delivery for an existing run, retaining its IDs.",
-    "decision.register": "PO: explicitly record a question that needs user approval. Reuse request_id on retry.",
+    "decision.register": "PO: record a question that needs user approval. Use impact for the short summary and recommendation for the choice and its reason. In optional multiline detail, record the case, why now, current behavior, proposed change, results in options order, scope and exceptions. Reuse request_id with the same inputs on retry.",
     "decision.list": "List questions and their saved decisions across the board.",
     "decision.answer": "Save exactly one registered choice or a nonblank answer.",
     "decision.retry": "Resend the saved answer to its original PO conversation.",

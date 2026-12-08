@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { test } from "node:test";
-import { createInbox, inboxIndicator } from "../paseo/shared/decision-inbox.ts";
+import { createInbox, decisionDestination, inboxIndicator } from "../paseo/shared/decision-inbox.ts";
 import { listPending } from "../paseo/shared/permissions.ts";
 import { watchQuestions } from "../paseo/server/question-watcher.ts";
+
+test("decision address specifies the only destination and must match in full", () => {
+  assert.deepEqual(decisionDestination("paseo://h/other-host/agent/registered-po"),
+    { serverId: "other-host", agentId: "registered-po", focusHost: true });
+  for (const bad of [undefined, null, "", "wrong", "paseo://h/host/agent/",
+    "paseo://h/host/agent/po?active", "paseo://h/host/agent/po/extra", "paseo://h/host/agent/po\n"]) {
+    assert.equal(decisionDestination(bad), undefined);
+  }
+});
 
 test("one host snapshot for menu and panel, including partial errors and saved answers", async () => {
   let questions = [

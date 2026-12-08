@@ -80,7 +80,7 @@ OPERATIONS = {
     "decision.resume": (("id",), (), completion.resume),
     "run.resume": (("id",), (), resume),
     "decision.register": (("request_id", "task_id", "question", "impact", "recommendation", "po_chat_url", "options"),
-                          ("run_id",), decisions.register),
+                          ("run_id", "detail"), decisions.register),
     "decision.list": ((), (), decisions.list_all),
     "decision.answer": (("id",), ("choice", "answer", "reason"), decisions.answer),
     "decision.retry": (("id",), (), decisions.retry),

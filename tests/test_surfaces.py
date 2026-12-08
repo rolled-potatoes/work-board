@@ -51,6 +51,17 @@ class SurfaceTest(unittest.TestCase):
         with urllib.request.urlopen(req,timeout=8) as r:
             return json.load(r)
 
+    def test_cli_registers_multiline_decision_detail_for_mcp(self):
+        project = self.cli("project", "create", "결정 질문 시험")
+        task = self.cli("task", "create", project["id"], "등록 계약")
+        detail = "현행은 수동 처리.\n제안은 저장 직후 자동 처리."
+        question = self.cli("decision", "register", "detail-1", task["id"], "언제 처리할까요?",
+                            "처리 시작 시점", "저장 직후 권고", "paseo://h/other/agent/po",
+                            "저장 직후", "종료 후", "--detail", detail)
+        reply, = self.mcp({"id": 1, "method": "tools/call", "params": {"name": "decision_list"}})
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [question])
+        self.assertEqual(question["context"]["detail"], detail)
+
     def test_stdio_negotiation_error_and_manual_round_trip(self):
         p=self.cli("project","create","수동")
         t=self.cli("task","create",p["id"],"한 줄")

@@ -59,6 +59,23 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(rows[b["id"]]["answer"], "다음 주 적용")
         self.assertEqual(rows[b["id"]]["context"]["run_id"], b_args["run_id"])
 
+    def test_detail_is_preserved_and_part_of_registration_identity(self):
+        args, old = self.fixture("old")
+        detail = "현행은 기수 전체 수동 생성.\n제안은 교육생 한 명 자동 재생성."
+        self.assertNotIn("detail", old["context"])
+        self.assertEqual(self.call("decision.register", **args), old)
+        with self.assertRaises(BoardError):
+            self.call("decision.register", **args, detail=detail)
+        args["request_id"] = "new"
+        saved = self.call("decision.register", **args, detail=detail)
+        self.assertEqual(self.call("decision.register", **args, detail=detail), saved)
+        for extra in ({}, {"detail": "변경"}, {"detail": "  "}):
+            with self.assertRaises(BoardError):
+                self.call("decision.register", **args, **extra)
+        self.assertEqual(self.call("decision.list"), [saved, old])
+        answered = self.call("decision.answer", id=saved["id"], answer="저장 직후")
+        self.assertEqual(answered["context"]["detail"], detail)
+
     def test_failed_delivery_reuses_destination_and_message_id(self):
         _, a = self.fixture("a")
         _, b = self.fixture("b")
@@ -122,6 +139,7 @@ class DecisionTest(unittest.TestCase):
     def test_running_plan_registers_after_create_reply_and_reuses_snapshot(self):
         task, run = self.planning_card()
         args = self.review_args(task, run)
+        args["detail"] = "착수 승인 시 배정합니다.\n수정 요청 시 재검토하고 보류 시 기다립니다."
         self.assertIsNone(run["chat_url"])
         self.assertTrue(self.plan_tool(run, "decision_register", **args)["isError"])
         job = self.store.one("SELECT * FROM jobs WHERE run_id=?", run["id"])
@@ -141,6 +159,9 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(self.call("decision.list"), [original])
         self.assertEqual(original["context"]["task_revision"], task["revision"])
         self.assertEqual(original["po_chat_url"], linked["chat_url"])
+        self.assertEqual(original["context"]["detail"], args["detail"])
+        self.assertTrue(self.plan_tool(run, "decision_register",
+                                      **{**args, "detail": "다른 검토 내용"})["isError"])
 
         saved = self.call("decision.answer", id=original["id"], choice="수정 요청")
         self.assertEqual(register(), saved)

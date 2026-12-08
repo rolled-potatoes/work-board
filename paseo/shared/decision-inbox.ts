@@ -7,6 +7,12 @@ export function isPendingQuestion(item: Pick<Decision, "answer" | "context">) {
   return item.answer === null && !item.context.superseded_by;
 }
 
+export function decisionDestination(url: Decision["po_chat_url"]) {
+  const address = /^paseo:\/\/h\/([A-Za-z0-9_.~-]+)\/agent\/([A-Za-z0-9_.~-]+)$/.exec(url ?? "");
+  if (!address || address[0] !== url) return;
+  return { serverId: address[1], agentId: address[2], focusHost: true };
+}
+
 type Sources = {
   questions: () => Promise<Decision[]>;
   permissions: () => Promise<Pending[]>;
