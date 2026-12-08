@@ -28,7 +28,7 @@ def parser():
                     options["nargs"] = "*" if key in required or key == "work_paths" else "+"
                 if key in ENUMS:
                     options["choices"] = ENUMS[key]
-                if key == "expected_revision":
+                if key in ("expected_revision", "policy_revision"):
                     options["type"] = int
                 sub.add_argument(flag, **options)
     groups.add_parser("rpc", help="read one {op,args} JSON request from stdin")

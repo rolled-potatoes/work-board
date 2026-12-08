@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, cleanup, completion, decisions, deletion, workflow
+from . import cards, cleanup, completion, decisions, deletion, models, workflow
 from .db import BoardError, now, require
 from .integration import FIELDS as TARGET_FIELDS
 
@@ -42,6 +42,14 @@ def resume(s, id):
 
 # Positional parameters, optional parameters, implementation.
 OPERATIONS = {
+    "project.modelPolicy": (("id",), (), models.policy),
+    "project.modelCatalog": (("id",), (), models.host_catalog),
+    "project.editModels": (("id", "cell", "candidates", "expected_revision"), (), models.edit),
+    "task.chooseModel": (("task_id", "purpose", "choice", "reason", "expected_revision", "policy_revision"), (), models.choose),
+    "run.replaceModel": (("id", "job_id", "request_id", "choice", "reason", "expected_revision", "policy_revision"), (), models.replace),
+    "run.assignPlan": (("task_id", "request_id", "expected_revision", "secretary_url", "instruction"),
+                       ("choice", "reason", "po_chat_url", "policy_revision"), models.assign_plan),
+    "run.continuePlan": (("id", "expected_revision"), (), models.continue_plan),
     "project.list": ((), ("status",), projects),
     "project.archive": (("id",), (), archive),
     "project.restore": (("id",), (), restore),
@@ -59,7 +67,7 @@ OPERATIONS = {
     "task.depend": (("id", "after"), ("expected_revision",), cards.task_depend),
     "task.assign": (("id", "owner"), (), cards.task_assign),
     "task.ready": (("id",), (), cards.task_ready),
-    "run.start": (("task_id", "mode"), ("request_id", "expected_revision"), workflow.start),
+    "run.start": (("task_id", "mode"), ("request_id", "expected_revision", "reviewer"), workflow.start),
     "run.show": (("id",), (), lambda s, id: s.run(id)),
     "run.list": (("task_id",), (), runs),
     "run.submit": (("id", "result", "evidence"), ("result_links",), workflow.submit),
@@ -75,8 +83,8 @@ OPERATIONS = {
     "decision.answer": (("id",), ("choice", "answer", "reason"), decisions.answer),
     "decision.retry": (("id",), (), decisions.retry),
 }
-LISTS = {"after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
-READS = {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
+LISTS = {"candidates", "after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
+READS = {"project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
          "grade": list(cards.GRADES)}
@@ -91,7 +99,7 @@ def schema(name):
                           "additionalProperties": False, "properties": {k: {"type": "string"} for k in TARGET_FIELDS}}}
         elif key in LISTS:
             props[key] = {"type": "array", "items": {"type": "string"}}
-        elif key == "expected_revision":
+        elif key in ("expected_revision", "policy_revision"):
             props[key] = {"type": "integer", "minimum": 1}
         elif key in ENUMS:
             props[key] = {"type": "string", "enum": ENUMS[key]}
@@ -111,11 +119,41 @@ def validate(name, args):
             ok = isinstance(val, list)
         elif key in LISTS:
             ok = isinstance(val, list) and all(isinstance(x, str) for x in val)
-        elif key == "expected_revision":
+        elif key in ("expected_revision", "policy_revision"):
             ok = type(val) is int and val > 0
         else:
             ok = isinstance(val, str)
         require(ok, f"잘못된 {key} 자료형입니다.", "invalid")
+
+
+def assigned_actor(s, actor, name, args):
+    """An existing PO's MCP retains its first run binding across assignments."""
+    if not actor:
+        return actor
+    original = s.run(actor)
+    if original["mode"] != "plan" or not original["agent_id"]:
+        return actor
+    if name in ("run.show", "run.review", "run.requestCompletion", "run.continuePlan", "run.replaceModel"):
+        subject_id = s.run(args["id"])["task_id"]
+    elif name in ("task.show", "task.edit", "task.depend"):
+        subject_id = args["id"]
+    elif name in ("task.chooseModel", "run.start", "decision.register"):
+        subject_id = args["task_id"]
+    elif name == "task.create" and args.get("parent_id"):
+        subject_id = args["parent_id"]
+    elif name in ("run.verifyCompletion", "run.reworkChildren"):
+        subject_id = decisions.show(s, args["id"])["context"]["task_id"]
+    elif name in ("project.show", "project.modelPolicy", "project.modelCatalog"):
+        same_project = s.one("""SELECT r.id FROM runs r JOIN tasks t ON t.id=r.task_id
+                                WHERE r.mode='plan' AND r.agent_id=? AND t.project_id=? LIMIT 1""",
+                             original["agent_id"], args["id"])
+        return same_project["id"] if same_project else actor
+    else:
+        return actor
+    subject = s.task(subject_id)
+    bound = s.one("""SELECT id FROM runs WHERE mode='plan' AND agent_id=? AND task_id IN (?,?)
+                     ORDER BY task_id=? DESC LIMIT 1""", original["agent_id"], subject_id, subject["parent_id"], subject_id)
+    return bound["id"] if bound else actor
 
 
 def authorize(s, actor, name, args):
@@ -129,8 +167,18 @@ def authorize(s, actor, name, args):
     def in_scope(id):
         return id == card_id or s.task(id)["parent_id"] == card_id
 
-    if name == "project.show" and args["id"] == card["project_id"]:
+    if name in ("project.show", "project.modelPolicy", "project.modelCatalog") and args["id"] == card["project_id"]:
         return
+    if run["mode"] == "plan":
+        if name == "task.chooseModel" and in_scope(args["task_id"]):
+            return
+        if name == "run.replaceModel" and in_scope(s.run(args["id"])["task_id"]):
+            return
+        if name == "run.continuePlan" and args["id"] == actor:
+            return
+        if (name == "run.start" and models.active_assignment(s, run) and in_scope(args["task_id"])
+                and args["mode"] in ("delegate", "batch")):
+            return
     if name in ("task.show", "task.edit", "task.depend"):
         if in_scope(args["id"]) and (name == "task.show" or run["mode"] == "plan"):
             return
@@ -173,13 +221,18 @@ def invoke(s, name, args, *, actor=None, wake=True):
     if name == "run.verifyCompletion":
         authorize(s, actor, name, args)
         return completion.verify(s, **args)
+    if name in ("project.editModels", "project.modelCatalog"):
+        actor = assigned_actor(s, actor, name, args)
+        authorize(s, actor, name, args)
+        return OPERATIONS[name][2](s, **args)
     if name == "task.cleanup":
         authorize(s, actor, name, args)
         return cleanup.cleanup(s, **args)
     with s.transaction(write=name not in READS):
+        actor = assigned_actor(s, actor, name, args)
         authorize(s, actor, name, args)
         kwargs = dict(args)
-        if name in ("run.submit", "run.review"):
+        if name in ("run.submit", "run.review", "task.chooseModel", "run.continuePlan", "run.replaceModel"):
             kwargs["actor"] = actor
         result = OPERATIONS[name][2](s, **kwargs)
     if wake:

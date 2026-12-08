@@ -22,6 +22,8 @@ import {
   type Detail,
 } from "../shared/board";
 
+import { ModelPolicy } from "./model-policy";
+
 const names = {
   title: "카드 제목",
   instruction: "실행 지시",
@@ -261,14 +263,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     };
   }, [call, pid, tid, nonce, openChat, archived, compact]);
 
-  async function act(fn: () => Promise<void>, success = "저장했습니다.") {
+  async function act(fn: () => Promise<void | string>, success = "저장했습니다.") {
     if (lock.current) return;
     lock.current = true;
     setActionError("");
     setBusy(true);
     try {
-      await fn();
-      notice(success);
+      const message = await fn();
+      notice(message ?? success);
       reload((n) => n + 1);
     } catch (e) {
       reportError(e);
@@ -498,9 +500,14 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
     if (!target) return;
     void act(async () => {
       const last = target.runs.find((v) => v.mode !== "plan");
-      const request_id = [target.id, mode, targetRevision, last?.id ?? "first"].join("/");
-      const r = run.parse(
-        await call({
+      const parts = [target.id, mode, targetRevision, last?.id ?? "first"];
+      if (mode === "delegate" || mode === "batch") {
+        const policy = await call({ op: "project.modelPolicy", args: { id: target.project_id } });
+        if (policy && typeof policy === "object" && "revision" in policy) parts.push(String(policy.revision));
+        for (const child of target.children) parts.push(child.id + "-" + child.revision);
+      }
+      const request_id = parts.join("/");
+      const response = await call({
           op: "run.start",
           args: {
             task_id: target.id,
@@ -508,8 +515,11 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             expected_revision: targetRevision,
             request_id,
           },
-        }),
-      );
+        });
+      if (response && typeof response === "object" && "pending_choice" in response) {
+        return String(response.message);
+      }
+      const r = run.parse(response);
       if (mode === "plan") {
         waiting.current = r.id;
       }
@@ -731,6 +741,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {projectForm && (
         <View style={box}>
           {field("프로젝트 이름", title, setTitle)}
+          {projectForm === "edit" && chosenProject && <ModelPolicy key={chosenProject.id} id={chosenProject.id} theme={theme} />}
           {line("프로젝트 폴더 · " + (cwd || "전용 폴더 자동 생성"))}
           {button("프로젝트 폴더 선택", () => openPicker("project", cwd))}
           {!!cwd && button("선택 해제", () => setCwd(""))}
@@ -1104,6 +1115,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
             {heading("저장된 자료·파일")}
             {t.links.map(resource)}
           </View>}
+          {t.waiting_for_model && line("반려 후 새 배정의 모델 선택을 기다립니다. 담당 PO가 없으면 이 카드에 기획을 배정하세요.")}
           {!t.parent_id && t.runs.length > 0 && heading("실행 이력")}
           {t.parent_id && disclosure("history", "지난 실행 이력")}
           {t.parent_id && sections.history && !t.runs.some((r) => r.id !== active?.id) && line("지난 실행이 없습니다.")}
@@ -1122,6 +1134,20 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
                 </View>
               </View>
               <Text selectable style={metadata}>{r.id}</Text>
+              {!r.deliveries.length && line("모델 선택 기록 없음")}
+              {r.deliveries.map(job => {
+                const selected = job.model_selection ?? (job.kind === "verify" ? r.snapshot.review_selection : r.snapshot.model_selection);
+                const proof = job.model_evidence;
+                if (job.kind === "reconnect") return null;
+                return <View key={job.id} style={{ gap: 4 }}>
+                  {job.previous_attempts?.map(attempt => <View key={attempt.message_id}>{line("이전 배정 · " + attempt.selection.selected + " · " + attempt.selection.selector + " · " + attempt.selection.reason + " · " + attempt.error)}</View>)}
+                  {line(selected ? selected.cell + " · 기본 " + selected.default + " · 선택 " + selected.selected : "모델 선택 기록 없음")}
+                  {selected && line(selected.selector + " · " + selected.reason + " · 카드 v" + selected.task_revision + " / 설정 v" + selected.policy_revision)}
+                  {line(proof ? "요청 " + proof.requested + " · " + (proof.level === "turn" ? "실제 턴" : "세션 설정") + " " +
+                    (proof.confirmed ?? "미확인") + " · " + proof.observed_at + " · " + proof.agent_id + (proof.turn_id ? " · 턴 " + proof.turn_id : "") + " · 메시지 " + proof.message_id : "호스트 확인 기록 없음")}
+                  {job.phase === "blocked" && line("설정을 수정한 뒤 담당 배정자가 run.replaceModel로 새 선택과 이유를 지정하세요.")}
+                </View>;
+              })}
               {r.agent_id &&
                 button("담당 대화 열기", () => openChat(r.agent_id!))}
               {[r.result, r.evidence, r.review_note]
