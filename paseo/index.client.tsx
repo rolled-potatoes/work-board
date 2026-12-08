@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Text, View } from "react-native";
 import { getPaseoClient } from "@getpaseo/plugin/client";
-import { createInbox, inboxLabel, type Inbox } from "./shared/decision-inbox";
+import { createInbox, inboxIndicator, type Inbox } from "./shared/decision-inbox";
 import { rpc, userDecision } from "./shared/board";
 import { listPending } from "./shared/permissions";
 import type {
@@ -10,6 +11,7 @@ import type {
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Board } from "./client/board";
 import { Decisions } from "./client/decisions";
+import { labelDecisionRow } from "./client/web";
 
 function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -21,15 +23,45 @@ function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
     />
   );
 }
-function DecisionItem({ currentScreen, openScreen, inbox }: PluginSidebarItemProps & { inbox: Inbox }) {
-  const state = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
+function DecisionItem({ currentScreen, openScreen, theme, inbox }: PluginSidebarItemProps & { inbox: Inbox }) {
+  const [rowWidth, setRowWidth] = useState(0);
+  const indicator = inboxIndicator(useSyncExternalStore(inbox.subscribe, inbox.snapshot));
+  const description = typeof indicator === "number" ? `대기 ${indicator}건` : indicator;
+  const indicatorRef = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (description) return labelDecisionRow(indicatorRef.current, description);
+  }, [description]);
   return (
-    <SidebarRow
-      icon="Columns3"
-      label={inboxLabel(state)}
-      active={currentScreen?.screenId === "decisions"}
-      onPress={() => openScreen({ screenId: "decisions" })}
-    />
+    <View onLayout={({ nativeEvent }) => setRowWidth(nativeEvent.layout.width)}>
+      <SidebarRow
+        icon="Columns3"
+        label="내 결정"
+        trailing={indicator === null ? null : (
+          <View
+            ref={indicatorRef}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+          >
+            {typeof indicator === "number" && (
+              <View aria-hidden style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.accent }} />
+            )}
+            <Text
+              accessibilityLabel={description ?? undefined}
+              style={{
+                // Leave room for the host icon, title and row insets at minimum width.
+                maxWidth: rowWidth ? rowWidth * 0.4 : undefined,
+                textAlign: "right",
+                fontSize: 12,
+                color: theme.colors.foreground,
+              }}
+            >
+              {indicator}
+            </Text>
+          </View>
+        )}
+        active={currentScreen?.screenId === "decisions"}
+        onPress={() => openScreen({ screenId: "decisions" })}
+      />
+    </View>
   );
 }
 

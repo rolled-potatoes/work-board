@@ -20,11 +20,11 @@ type Snapshot = {
   count?: number;
 };
 
-export function inboxLabel({ count, questionError, permissionError }: Snapshot) {
+export function inboxIndicator({ count, questionError, permissionError }: Snapshot) {
   if (questionError || permissionError)
-    return count === undefined ? "내 결정 (갱신 지연)" : "내 결정 (갱신 지연 · 마지막 " + count + "건)";
-  if (count === undefined) return "내 결정 (확인 중)";
-  return count === 0 ? "내 결정" : "내 결정 (" + count + ")";
+    return count === undefined ? "갱신 지연" : `갱신 지연 · 마지막 ${count}건`;
+  if (count === undefined) return "확인 중";
+  return count > 0 ? count : null;
 }
 
 export function createInbox(sources: Sources) {

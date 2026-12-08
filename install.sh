@@ -59,7 +59,7 @@ PY
 mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 install -m 644 "$src"/runner/*.mjs "$src"/runner/package*.json "$dst/runner/"
 install -m 644 "$src"/paseo/*.{json,md,tsx,ts} "$dst/paseo/"
-install -m 644 "$src"/paseo/client/*.tsx "$dst/paseo/client/"
+install -m 644 "$src"/paseo/client/*.{ts,tsx} "$dst/paseo/client/"
 install -m 644 "$src"/paseo/server/*.ts "$dst/paseo/server/"
 install -m 644 "$src"/paseo/shared/*.ts "$dst/paseo/shared/"
 

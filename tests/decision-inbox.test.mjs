@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { test } from "node:test";
-import { createInbox, inboxLabel } from "../paseo/shared/decision-inbox.ts";
+import { createInbox, inboxIndicator } from "../paseo/shared/decision-inbox.ts";
 import { listPending } from "../paseo/shared/permissions.ts";
 import { watchQuestions } from "../paseo/server/question-watcher.ts";
 
@@ -18,12 +18,12 @@ test("one host snapshot for menu and panel, including partial errors and saved a
     questions: async () => { reads++; return questions; },
     permissions: async () => { if (offline) throw Error("offline"); return permissions; },
   });
-  const label = () => inboxLabel(inbox.snapshot());
-  assert.equal(label(), "내 결정 (확인 중)");
+  const indicator = () => inboxIndicator(inbox.snapshot());
+  assert.equal(indicator(), "확인 중");
   const menu = inbox.subscribe(() => {});
   try {
     await settle();
-    assert.equal(label(), "내 결정 (2)");
+    assert.equal(indicator(), 2);
     const panel = inbox.subscribe(() => {});
     panel();
     assert.equal(reads, 1);
@@ -31,14 +31,18 @@ test("one host snapshot for menu and panel, including partial errors and saved a
     permissions = [];
     offline = true;
     await inbox.refresh();
-    assert.equal(label(), "내 결정 (갱신 지연 · 마지막 2건)");
+    assert.equal(indicator(), "갱신 지연 · 마지막 2건");
     assert.equal(inbox.snapshot().questions[0].delivery, "failed");
     offline = false;
     await inbox.refresh();
-    assert.equal(label(), "내 결정");
+    assert.equal(indicator(), null);
+    offline = true;
+    await inbox.refresh();
+    assert.equal(indicator(), "갱신 지연 · 마지막 0건");
+    offline = false;
     questions[0].delivery = "queued";
     await inbox.refresh();
-    assert.equal(label(), "내 결정");
+    assert.equal(indicator(), null);
   } finally { menu(); }
 });
 
@@ -52,7 +56,7 @@ test("first failure, independent host and late response after changing host", as
   try {
     finish([{ id: "late", answer: null, context: {} }]);
     await settle();
-    assert.equal(inboxLabel(b.snapshot()), "내 결정 (갱신 지연)");
+    assert.equal(inboxIndicator(b.snapshot()), "갱신 지연");
     assert.equal(a.snapshot().questions, undefined);
   } finally { close(); }
 });
@@ -132,12 +136,12 @@ test("reopening a hidden menu refreshes input permissions from every page, inclu
   const remove = inbox.subscribe(() => {});
   await settle();
   remove();
-  assert.equal(inboxLabel(inbox.snapshot()), "내 결정 (3)");
+  assert.equal(inboxIndicator(inbox.snapshot()), 3);
   background = false;
   const hide = inbox.subscribe(() => {});
   try {
     await settle();
-    assert.equal(inboxLabel(inbox.snapshot()), "내 결정 (2)");
+    assert.equal(inboxIndicator(inbox.snapshot()), 2);
     assert.deepEqual(cursors, [undefined, "page2", undefined, "page2"]);
   } finally { hide(); }
 });
