@@ -168,7 +168,7 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
   const scroll = useRef<NativeScrollView>(null);
   const offsets = useRef({ pending: 0, completed: 0 });
   const restoring = useRef(false);
-  const [notice, setNotice] = useState<{ id: string; message: string }>();
+  const [savedQuestion, setSavedQuestion] = useState<{ id: string; question: string }>();
   const focusPending = useRef(false);
 
   useLayoutEffect(() => {
@@ -185,7 +185,7 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
       focusPending.current = false;
       tabRefs.current.pending?.focus();
     }
-  }, [notice]);
+  }, [savedQuestion]);
 
   function selectTab(next: Tab) {
     if (activeTab.current === next) return;
@@ -201,10 +201,11 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
   }
 
   async function save(op: "decision.answer" | "decision.retry", args: Record<string, string>) {
+    if (op === "decision.answer") setSavedQuestion(undefined);
     const saved = userDecision.parse(await call({ op, args }));
     if (op === "decision.answer") {
       focusPending.current = activeTab.current === "pending";
-      setNotice({ id: saved.id, message: "답변을 저장했습니다." });
+      setSavedQuestion({ id: saved.id, question: saved.question });
     }
     inbox.applyQuestion(saved);
     void inbox.refresh();
@@ -225,8 +226,9 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
         ))}
       </View>
       <Text role="status" aria-live="polite" accessibilityLiveRegion="polite"
-        style={{ color: colors.foreground, paddingHorizontal: 16, paddingBottom: notice ? 8 : 0 }}>
-        {notice && <Text key={notice.id}>{notice.message}</Text>}
+        numberOfLines={3}
+        style={{ color: colors.foreground, paddingHorizontal: 16, paddingBottom: savedQuestion ? 8 : 0 }}>
+        {savedQuestion && <Text key={savedQuestion.id}>답변을 저장했습니다. · {savedQuestion.question}</Text>}
       </Text>
       {!!questionError && <Text accessibilityRole="alert"
         style={{ color: colors.statusDanger, paddingHorizontal: 16, paddingBottom: 8 }}>{questionError}</Text>}
