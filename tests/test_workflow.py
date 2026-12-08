@@ -28,7 +28,7 @@ class WorkflowTest(unittest.TestCase):
         return invoke(self.store, name, args, actor=actor, wake=False)
 
     def task(self, title, parent=None):
-        args = {"project_id": self.pid, "title": title, "instruction": title + " 수행", "acceptance": title + " 확인"}
+        args = {"project_id": self.pid, "title": title, "grade": "C", "instruction": title + " 수행", "acceptance": title + " 확인"}
         if parent:
             args["parent_id"] = parent
         return self.call("task.create", **args)["id"]
@@ -419,7 +419,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(plan["snapshot"]["cwd"], str(self.path.parent / "fixture.db.workspaces" / self.pid))
         self.call("task.edit", actor=plan["id"], id=root, spec="합의한 범위", decisions="대상과 이유")
         child = self.call("task.create", actor=plan["id"], title="하위", parent_id=root, project_id=self.pid,
-                          instruction="검사", acceptance="확인")["id"]
+                          grade="C", instruction="검사", acceptance="확인")["id"]
         self.assertEqual(self.start(root, "plan")["id"], plan["id"])
         self.assertEqual(len(self.store.history(root)), 1)
         with self.assertRaisesRegex(BoardError, "담당 범위"):

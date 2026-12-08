@@ -112,7 +112,20 @@ Paseo 사이드바의 **내 결정**에는 여러 프로젝트의 질문과 저�
 
 실행 요청과 전달할 작업은 한 트랜잭션에 기록된다. DB별 백그라운드 워커가 생성 영수증·메시지 ID로 전달을 재시도한다. 담당자의 실제 에이전트 ID와 실행 메타데이터를 대조하고, 결과의 실행 ID와 인수조건 검토를 확인한다. 웹 창이나 서버를 닫아도 워커와 Paseo 대화가 이어진다. 재부팅·강제 종료 뒤에는 보드 조회 때 대기열이 복구된다. 명시적으로 재개하려면 `workboard worker`, `workboard serve` 또는 `workboard run resume RUN`으로 같은 전달을 이어간다. 권한 요청은 담당 대화에서 확인한다. 전달 오류는 카드 실행 기록과 `run show`에서 본다. 워커 자체 오류 로그는 `<DB>.worker.log`다.
 
-기본 프로바이더는 `codex`로 데몬에서 선택 가능한 기본 모델을 조회한다. `WORKBOARD_PROVIDER=provider/model`을 지정할 수 있다. 실행기는 명시적 배정 시 고정한다. 다른 실행기는 `WORKBOARD_EXECUTOR`에 로컬 실행 파일의 절대 경로를 준다. 워커는 표준 입력 JSON으로 `op`(create, notify, observe, lookup), `run_id`, `subject_id`, `message_id`, `agent_id`, `mode`, `cwd`, `prompt` 등을 전달한다. 같은 ID의 생성과 전송은 재시도 가능해야 한다. 응답 JSON은 실제 확인한 `run_id`, `agent_id`, 생성·재연결 조회 시 `chat_url`을 포함한다. 관찰 시 `status`와 완료된 `output`을 반환한다. 담당자 출력은 `{run_id,result,evidence,links}`, 검증자 출력은 `{run_id,decision,note}`다. 사용자 소유의 한 머신에서 신뢰하는 실행기를 사용한다.
+작업 보드의 **전역 모델 설정**에서 현재 호스트가 제공하는 모델과 effort를 골라 후보와 기본값을 지정한다. 같은 DB의 모든 프로젝트는 이 판본을 공유한다. 저장은 보드 DB의 폴더, 배정은 해당 실행 경로에서 지원 목록을 확인한다. 이전 실험 DB에서 프로젝트별 값이 서로 다른 칸은 기존 후보를 표시하며, 전역 후보를 직접 저장해야 그 칸을 배정할 수 있다. effort 목록이 없는 모델의 기본값만으로는 고정 계약을 확인할 수 없다. 새 호스트 모델은 사용자가 후보에 추가할 때 배정할 수 있다.
+
+| 등급 | PO | 작업자 |
+|---|---|---|
+| A | Astra/xhigh | Astra/high |
+| B | Astra/high | Sol/medium |
+| C | Sol/high | Sol/medium |
+| D | Sol/medium | Luna/max |
+
+비서는 `board modelPolicy`를 조회하고 `run assignPlan`으로 작업에 맞는 PO와 이유를 지정한다. 미지정 카드의 첫 판정 기본값은 Astra/high다. 기획 대화에서 등급과 근거를 저장하고 `run continuePlan`으로 본기획을 이어간다. 담당 PO는 복수 후보가 있는 칸에 `task chooseModel`로 카드·설정 판본과 선택을 저장한다. 배치에서는 부모와 자식 중 높은 등급을 자식 검수에 적용한다. 개별 위임을 사람이 검수할 때는 `run start CARD delegate --reviewer human`을 사용한다.
+
+실행 이력의 세션 설정과 실제 턴에는 각각 확인 시점과 대화 식별자가 있다. 로컬 Codex는 해당 배정 메시지가 들어간 공급자 턴에서 모델·effort를 확인한다. 호스트가 조합을 거절하면 담당 배정자가 설정을 확인하고 `run replaceModel`로 새 시도를 기록한다. 기존 PO의 대기열 확인에는 로컬 Paseo 0.19의 대기열과 Node.js의 읽기 전용 SQLite가 필요하다. 대기열을 읽거나 변경값을 확인할 수 없으면 전송이 대기한다.
+
+실행기는 명시적 배정 시 고정한다. 다른 실행기는 `WORKBOARD_EXECUTOR`에 로컬 실행 파일의 절대 경로를 준다. 워커는 표준 입력 JSON으로 `op`(create, notify, observe, lookup), `run_id`, `subject_id`, `message_id`, `agent_id`, `mode`, `cwd`, `prompt` 등을 전달한다. 같은 ID의 생성과 전송은 재시도 가능해야 한다. 응답 JSON은 실제 확인한 `run_id`, `agent_id`, 생성·재연결 조회 시 `chat_url`을 포함한다. 관찰 시 `status`와 완료된 `output`을 반환한다. 담당자 출력은 `{run_id,result,evidence,links}`, 검증자 출력은 `{run_id,decision,note}`다. 사용자 소유의 한 머신에서 신뢰하는 실행기를 사용한다.
 
 ## 개발 검증
 

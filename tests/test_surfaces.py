@@ -102,10 +102,10 @@ class SurfaceTest(unittest.TestCase):
 
     def test_batch_runs_after_web_process_exits_and_delivery_ack_is_lost(self):
         project=self.cli("project","create","백그라운드")
-        parent=self.cli("task","create",project["id"],"상위")
+        parent=self.cli("task","create",project["id"],"상위","--grade","C")
         task_ids=[]
         for title in "ABC":
-            t=self.cli("task","create",project["id"],title,"--parent-id",parent["id"],"--instruction",title,"--acceptance","검사")
+            t=self.cli("task","create",project["id"],title,"--parent-id",parent["id"],"--grade","C","--instruction",title,"--acceptance","검사")
             task_ids.append(t["id"])
         self.cli("task","depend",task_ids[1],task_ids[0])
         server=self.start_web()

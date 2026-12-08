@@ -12,7 +12,7 @@ from board.db import BoardError, Store, dump
 def parser():
     p = argparse.ArgumentParser(prog="workboard", description="개인 프로젝트와 카드 작업 보드")
     groups = p.add_subparsers(dest="group", required=True)
-    for group in ("project", "task", "run", "decision"):
+    for group in ("board", "project", "task", "run", "decision"):
         commands = groups.add_parser(group).add_subparsers(dest="verb", required=True)
         for name, (required, optional, _) in OPERATIONS.items():
             prefix, verb = name.split(".")
@@ -28,7 +28,7 @@ def parser():
                     options["nargs"] = "*" if key in required or key == "work_paths" else "+"
                 if key in ENUMS:
                     options["choices"] = ENUMS[key]
-                if key == "expected_revision":
+                if key in ("expected_revision", "policy_revision"):
                     options["type"] = int
                 sub.add_argument(flag, **options)
     groups.add_parser("rpc", help="read one {op,args} JSON request from stdin")

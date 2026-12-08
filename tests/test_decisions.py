@@ -98,7 +98,7 @@ class DecisionTest(unittest.TestCase):
     def planning_card(self):
         project = self.call("project.create", title="기획 검토 시험")
         task = self.call("task.create", project_id=project["id"], title="검토할 업무",
-                         instruction="합의 범위 구현", acceptance="검토본과 일치")
+                         grade="C", instruction="합의 범위 구현", acceptance="검토본과 일치")
         run = self.call("run.start", task_id=task["id"], mode="plan")
         return task, run
 

@@ -1,6 +1,7 @@
 """Recoverable local outbox. No external call holds a SQLite transaction."""
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 import sqlite3
@@ -20,7 +21,7 @@ POLL_SECONDS = 4
 # An archived project still collects responses to work already sent.
 ELIGIBLE_JOBS = """FROM jobs j JOIN runs t ON t.id=j.target_id
                    JOIN tasks card ON card.id=t.task_id JOIN projects p ON p.id=card.project_id
-                   WHERE j.phase!='done' AND (p.archived_at IS NULL OR j.phase='observe' OR j.kind='reconnect')"""
+                   WHERE j.phase NOT IN ('done','blocked','mismatch') AND (p.archived_at IS NULL OR j.phase='observe' OR j.kind='reconnect')"""
 
 
 def pending(s):
@@ -62,6 +63,20 @@ FOLDER_INSTRUCTION = ("cwd는 프로젝트 지침·스킬·스펙을 확인할 �
 def launch_prompt(run):
     snap = FOLDER_INSTRUCTION + dump(run["snapshot"])
     if run["mode"] == "plan":
+        saved = run["snapshot"]
+        role = ("현재 역할은 워크보드 PO, 역할: 기획입니다. ~/.agents/references/workboard/common.md, "
+                "~/.agents/references/workboard/po.md, ~/.agents/skills/workboard-dispatch/SKILL.md, "
+                "~/.agents/references/planning/{role,persistence,files}.md를 읽으세요. ")
+        assignment = saved.get("assignment")
+        if saved.get("selection_turn"):
+            return (role + f"카드 {run['task_id']}, 기획 실행 {run['id']}. "
+                    "등급이 없으면 주된 결과에 따라 A/B/C/D를 판정하고 근거를 decisions에 한 문장 추가해 "
+                    "task_edit로 저장하세요. board_modelPolicy에서 해당 등급의 PO 후보를 확인하세요. "
+                    "복수면 task_chooseModel(purpose=planning)로 조합과 이유를 저장하세요. "
+                    "현재 판본으로 run_continuePlan을 호출하고 이 턴을 마치세요. 본기획은 다음 턴에서 진행합니다.\n" + snap)
+        if assignment:
+            return (role + f"카드 {run['task_id']}, 기획 실행 {run['id']}. 비서 {assignment['secretary_url']}의 배정입니다. "
+                    + assignment["instruction"] + " 사용자 승인 후 승인된 작업만 배정하고 비서에게 회신하세요.\n" + snap)
         return (f"현재 역할은 워크보드 PO입니다. 이번 배정은 카드 기획과 저장까지입니다. ~/.agents/references/workboard/common.md와 ~/.agents/references/workboard/po.md를 먼저 읽으세요. 카드 {run['task_id']}, 실행 {run['id']}. "
                 "역할: 기획. ~/.agents/references/planning/role.md, ~/.agents/references/planning/persistence.md, "
                 "~/.agents/references/planning/files.md를 모두 읽으세요. 근거·범위·인수조건·미결정을 planning/brief.md에, "
@@ -109,26 +124,56 @@ def review_prompt(run):
 def request_for(s, job):
     run, target = s.run(job["run_id"]), s.run(job["target_id"])
     snap = target["snapshot"]
-    op = {"launch": "create", "verify": "notify", "reconnect": "lookup"}[job["kind"]]
-    if job["phase"] == "observe":
-        op = "observe"
+    message = s.one("SELECT selection,prompt FROM model_messages WHERE job_id=?", job["id"])
+    op = "notify" if message else {"launch": "create", "verify": "notify", "reconnect": "lookup"}[job["kind"]]
+    if job["phase"] in ("observe", "proof"):
+        op = "observe" if job["phase"] == "observe" else "proof"
     prompt = None
     if op == "create" and target["mode"] != "batch":
         prompt = launch_prompt(target)
     elif op == "notify":
-        prompt = review_prompt(run)
-    placement = {}
+        prompt = message["prompt"] if message else review_prompt(run)
+    placement = {"executor_home": snap["executor_home"]} if snap.get("executor_home") else {}
     if op == "create" and target["executor"] == "paseo":
         if target["mode"] == "batch":
             placement["workspace_title"] = snap["task"]["title"]
         elif target["batch_id"]:
             placement["batch_id"] = target["batch_id"]
-    return {**placement, "op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": job["id"],
-            "mode": target["mode"], "use_mcp": target["mode"] == "plan", "agent_id": target["agent_id"] or target["id"],
+    if message:
+        selection = json.loads(message["selection"])
+    elif job["kind"] == "verify":
+        selection = run["snapshot"].get("review_selection")
+    else:
+        selection = snap.get("model_selection")
+    replacement = s.one("SELECT message_id,selection FROM model_replacements WHERE job_id=? ORDER BY rowid DESC LIMIT 1", job["id"])
+    message_id = replacement["message_id"] if replacement else job["id"]
+    if replacement:
+        selection = json.loads(replacement["selection"])
+    if selection:
+        placement["selection"] = selection
+        if prompt:
+            prompt = f"[Workboard {message_id}]\n" + prompt
+    reuse = (snap.get("assignment") or {}).get("po_chat_url")
+    if reuse:
+        placement["existing_chat"] = reuse
+    agent_id = target["agent_id"] or (reuse.rsplit("/", 1)[1] if reuse else target["id"])
+    return {**placement, "op": op, "run_id": target["id"], "subject_id": run["id"], "message_id": message_id,
+            "mode": target["mode"], "use_mcp": target["mode"] == "plan", "agent_id": agent_id,
             "title": f"{snap['task']['title']} · " + {"batch": "일괄 검증", "plan": "기획", "delegate": "실행"}[target["mode"]],
             "cwd": snap["cwd"], "work_paths": snap["project"].get("work_paths", []),
             "provider": target["provider"], "prompt": prompt,
             "command": str(COMMAND), "db": str(s.path)}
+
+
+def exchange_for_chat(s, executor, request):
+    if request["op"] not in ("notify", "decision") and not request.get("existing_chat"):
+        return exchange(executor, request)
+    # Two board runs may target the same existing PO agent. Serialize the
+    # catalog check, both setting changes, readback and send for that agent.
+    key = hashlib.sha256(request["agent_id"].encode()).hexdigest()
+    with open(str(s.path) + ".chat-" + key + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return exchange(executor, request)
 
 
 def exchange(executor, request):
@@ -147,6 +192,19 @@ def exchange(executor, request):
 
 def apply_reply(s, job, reply):
     run = s.run(job["run_id"])
+    proof = reply.get("model_evidence")
+    # Probe the delivered message without sending it again. Keep the first
+    # session observation until turn-specific evidence becomes available.
+    if proof and (job["phase"] != "proof" or proof["level"] == "turn"):
+        s.db.execute("INSERT OR REPLACE INTO model_receipts VALUES(?,?)",
+                     (job["id"], dump(reply["model_evidence"])))
+    if proof and proof["level"] == "turn" and proof["confirmed"] != proof["requested"]:
+        return "mismatch"
+    needs_proof = proof and proof["level"] != "turn"
+    if job["phase"] == "proof":
+        return "proof" if needs_proof and job["attempts"] < 12 else "done"
+    if s.one("SELECT 1 FROM model_messages WHERE job_id=?", job["id"]):
+        return "proof" if needs_proof else "done"
     if job["kind"] == "reconnect":
         require(reply.get("chat_url") == run["chat_url"], "기존 실행에 연결된 대화 주소가 다릅니다.")
         return "done"
@@ -160,7 +218,7 @@ def apply_reply(s, job, reply):
                             state=CASE WHEN state='queued' THEN 'working' ELSE state END WHERE id=?""",
                          (reply["agent_id"], url, run["id"]))
             if run["mode"] != "delegate" or run["state"] not in ("queued", "working"):
-                return "done"
+                return "proof" if needs_proof and run["mode"] == "plan" else "done"
         return "observe"
     if job["kind"] == "launch" and run["state"] not in ("queued", "working"):
         return "done"
@@ -213,13 +271,17 @@ def deliver(path, job):
                                     job_id TEXT PRIMARY KEY REFERENCES jobs, request TEXT NOT NULL)""")
                     s.db.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?)", (job["id"], dump(request)))
                     request = json.loads(s.one("SELECT request FROM deliveries WHERE job_id=?", job["id"])["request"])
-            reply = exchange(target["executor"], request)
+            reply = exchange_for_chat(s, target["executor"], request)
             with s.transaction():
                 if not still_pending(s, job):
                     return
+                if reply.get("refused"):
+                    s.db.execute("UPDATE jobs SET phase='blocked',error=? WHERE id=?", (reply["refused"], job["id"]))
+                    return
                 phase = apply_reply(s, job, reply)
-                s.db.execute("UPDATE jobs SET phase=?,error=NULL,attempts=0,next_at=? WHERE id=?",
-                             (phase, time.time() + POLL_SECONDS, job["id"]))
+                error = "실제 턴의 모델·effort가 배정과 다릅니다. 결과 반영을 보류합니다." if phase == "mismatch" else None
+                s.db.execute("UPDATE jobs SET phase=?,error=?,attempts=?,next_at=? WHERE id=?",
+                             (phase, error, job["attempts"] + 1 if phase == "proof" else 0, time.time() + POLL_SECONDS, job["id"]))
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as e:
             delay = min(60, 2 ** min(job["attempts"] + 1, 6))
             with s.transaction():
@@ -233,8 +295,12 @@ def deliver_decision(s, id):
         s.db.execute("UPDATE decisions SET delivery='failed',delivery_error='새 결정 요청으로 교체됨' WHERE id=?", (id,))
         return
     request = decisions.request_for(decision)
+    owner = s.one("SELECT json_extract(snapshot,'$.executor_home') AS home FROM runs WHERE chat_url=? LIMIT 1",
+                  decision["po_chat_url"])
+    if owner and owner["home"]:
+        request["executor_home"] = owner["home"]
     try:
-        reply = exchange("paseo", request)
+        reply = exchange_for_chat(s, "paseo", request)
         require(reply.get("chat_url") == request["chat_url"] and reply.get("delivered") is True,
                 "기존 PO 대화의 전달 확인을 받지 못했습니다.")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -249,6 +315,10 @@ def due_jobs(s):
     return s.rows("SELECT j.* " + ELIGIBLE_JOBS + """ AND j.next_at<=?
                      AND (j.kind!='launch' OR j.phase!='send' OR t.executor!='paseo' OR t.batch_id IS NULL
                           OR EXISTS (SELECT 1 FROM runs batch WHERE batch.id=t.batch_id AND batch.agent_id IS NOT NULL))
+                     AND (NOT EXISTS (SELECT 1 FROM model_messages WHERE job_id=j.id)
+                          OR (t.agent_id IS NOT NULL AND NOT EXISTS (
+                             SELECT 1 FROM jobs earlier JOIN model_messages m ON m.job_id=earlier.id
+                             WHERE earlier.target_id=j.target_id AND earlier.phase!='done' AND earlier.rowid<j.rowid)))
                      AND (j.kind!='verify' OR (t.agent_id IS NOT NULL AND NOT EXISTS (
                          SELECT 1 FROM jobs earlier WHERE earlier.target_id=j.target_id
                          AND earlier.kind='verify' AND earlier.phase!='done' AND earlier.rowid<j.rowid)))

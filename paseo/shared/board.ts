@@ -9,6 +9,9 @@ export const rpc = defineRpc({
       "project.create",
       "project.show",
       "project.edit",
+      "board.modelPolicy",
+      "board.modelCatalog",
+      "board.editModels",
       "project.delete",
       "project.archive",
       "project.restore",
@@ -88,6 +91,8 @@ export const card = z.object({
   after: z.array(z.string()),
   owner: z.string().nullable(),
 });
+const selection = z.object({ cell: z.string(), default: z.string(), selected: z.string(), selector: z.string(),
+  reason: z.string(), policy_revision: z.number(), task_revision: z.number() });
 export const run = z.object({
   id: z.string(),
   mode: z.string(),
@@ -98,9 +103,12 @@ export const run = z.object({
   evidence: z.string().nullable(),
   review_note: z.string().nullable(),
   links: z.array(z.string()),
-  snapshot: z.object({ task: card }).passthrough(),
+  snapshot: z.object({ task: card, model_selection: selection.optional(), review_selection: selection.optional() }).passthrough(),
   deliveries: z.array(
-    z.object({ phase: z.string(), error: z.string().nullable() }),
+    z.object({ previous_attempts: z.array(z.object({ message_id: z.string(), selection, error: z.string() })).optional(),
+      id: z.string(), kind: z.string(), phase: z.string(), error: z.string().nullable(),
+      model_selection: selection.optional(), model_evidence: z.object({ level: z.string(), observed_at: z.string(),
+        confirmed: z.string().nullable(), requested: z.string(), agent_id: z.string(), message_id: z.string(), turn_id: z.string().optional() }).nullish() }),
   ),
 });
 const decisionSummary = z.object({
@@ -108,6 +116,7 @@ const decisionSummary = z.object({
   id: z.string(), question: z.string(), impact: z.string(), options: z.array(z.string()), answer: z.string().nullable(),
 });
 export const detail = card.extend({
+  waiting_for_model: z.boolean().optional(),
   can_cleanup: z.boolean().optional(),
   completion: z.object({
     run_id: z.string(), decision: decisionSummary.nullable(), completed_at: z.string().nullable(),

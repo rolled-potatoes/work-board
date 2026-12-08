@@ -108,8 +108,10 @@ def archive_sessions(s, id):
         pending = s.one("""SELECT 1 FROM jobs j JOIN runs r ON r.id=j.target_id
                            WHERE r.task_id=? AND r.executor='paseo' AND j.phase!='done'""", id)
         require(not pending, "대기 중인 전달이 있습니다. 전달이 끝난 뒤 다시 시도하세요.")
-        runs = s.rows("""SELECT id, agent_id, chat_url FROM runs
-                         WHERE task_id=? AND executor='paseo' ORDER BY rowid""", id)
+        runs = s.rows("""SELECT id,agent_id,chat_url FROM runs r WHERE task_id=? AND executor='paseo'
+                         AND json_extract(snapshot,'$.assignment.po_chat_url') IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM runs shared WHERE shared.agent_id=r.agent_id AND shared.task_id!=r.task_id)
+                         ORDER BY rowid""", id)
     for run in runs:
         require(run["agent_id"] and run["chat_url"], "실행에 연결된 세션을 확인할 수 없습니다.")
         try:

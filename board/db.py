@@ -87,7 +87,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 5:
+        if version != 7:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -105,7 +105,15 @@ class Store:
                     from .completion import SCHEMA as COMPLETION_SCHEMA
                     self.db.execute(COMPLETION_SCHEMA)
                     self.db.execute("PRAGMA user_version=5")
-                elif version != 5:
+                if version in range(6):
+                    from .models import SCHEMA as MODELS_SCHEMA
+                    for statement in MODELS_SCHEMA:
+                        self.db.execute(statement)
+                if version in range(7):
+                    from .models import migrate_policy
+                    migrate_policy(self)
+                    self.db.execute("PRAGMA user_version=7")
+                elif version != 7:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):
@@ -163,6 +171,18 @@ class Store:
         row["links"] = json.loads(row["links"])
         row["deliveries"] = self.rows(
             "SELECT id,kind,phase,attempts,error FROM jobs WHERE run_id=? ORDER BY rowid", id)
+        for job in row["deliveries"]:
+            receipt = self.one("SELECT evidence FROM model_receipts WHERE job_id=?", job["id"])
+            job["model_evidence"] = json.loads(receipt["evidence"]) if receipt else None
+            message = self.one("SELECT selection FROM model_messages WHERE job_id=?", job["id"])
+            if message:
+                job["model_selection"] = json.loads(message["selection"])
+            history = self.rows("SELECT selection,error,previous_request FROM model_replacements WHERE job_id=? ORDER BY rowid", job["id"])
+            job["previous_attempts"] = [{"message_id": json.loads(r["previous_request"])["message_id"],
+                                         "selection": json.loads(r["previous_request"])["selection"],
+                                         "error": r["error"]} for r in history]
+            if history:
+                job["model_selection"] = json.loads(history[-1]["selection"])
         return row
 
     def can_cleanup(self, task):

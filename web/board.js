@@ -352,6 +352,11 @@ async function start(mode) {
     if (e instanceof BoardRefusal) sessionStorage.removeItem(key);
     throw e;
   }
+  if (run.pending_choice) {
+    await refresh();
+    status(run.message);
+    return;
+  }
   sessionStorage.removeItem(key);
   if (mode === "plan") waitingChat = run.id;
   await refresh();
@@ -557,6 +562,17 @@ function renderDetail() {
       ["검토 기록", r.review_note],
     ])
       if (value) box.append(el("p", name + " · " + value, "prose"));
+    if (!r.deliveries.length) box.append(el("p", "모델 선택 기록 없음"));
+    for (const job of r.deliveries) {
+      if (job.kind === "reconnect") continue;
+      const selected = job.model_selection ?? (job.kind === "verify" ? r.snapshot.review_selection : r.snapshot.model_selection);
+      const proof = job.model_evidence;
+      for (const old of job.previous_attempts || []) box.append(el("p", "이전 배정 · " + old.selection.selected + " · " + old.selection.reason + " · " + old.error));
+      box.append(el("p", selected ? selected.cell + " · 기본 " + selected.default + " · 선택 " + selected.selected +
+        " · " + selected.selector + " · " + selected.reason : "모델 선택 기록 없음"));
+      box.append(el("p", proof ? "요청 " + proof.requested + " · " + (proof.level === "turn" ? "실제 턴" : "세션 설정") +
+        " " + (proof.confirmed ?? "미확인") + " · " + proof.observed_at + " · " + (proof.turn_id ?? proof.agent_id) : "호스트 확인 기록 없음"));
+    }
     for (const url of r.links) {
       box.append(resource(url), el("br"));
     }

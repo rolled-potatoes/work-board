@@ -22,7 +22,7 @@ class CompletionTest(unittest.TestCase):
         return invoke(self.s, op, args, actor=actor, wake=False)
 
     def task(self, title, **args):
-        return self.call("task.create", project_id=self.project, title=title, instruction="지시",
+        return self.call("task.create", project_id=self.project, title=title, grade="C", instruction="지시",
                          acceptance="조건", **args)["id"]
 
     def accept(self, task, mode="manual"):
