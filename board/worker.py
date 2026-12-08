@@ -71,7 +71,7 @@ def launch_prompt(run):
         if saved.get("selection_turn"):
             return (role + f"카드 {run['task_id']}, 기획 실행 {run['id']}. "
                     "등급이 없으면 주된 결과에 따라 A/B/C/D를 판정하고 근거를 decisions에 한 문장 추가해 "
-                    "task_edit로 저장하세요. project_modelPolicy에서 해당 등급의 PO 후보를 확인하세요. "
+                    "task_edit로 저장하세요. board_modelPolicy에서 해당 등급의 PO 후보를 확인하세요. "
                     "복수면 task_chooseModel(purpose=planning)로 조합과 이유를 저장하세요. "
                     "현재 판본으로 run_continuePlan을 호출하고 이 턴을 마치세요. 본기획은 다음 턴에서 진행합니다.\n" + snap)
         if assignment:

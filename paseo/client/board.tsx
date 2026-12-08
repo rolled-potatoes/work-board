@@ -22,7 +22,6 @@ import {
   type Detail,
 } from "../shared/board";
 
-import { ModelPolicy } from "./model-policy";
 
 const names = {
   title: "카드 제목",
@@ -111,7 +110,7 @@ function activeRun(task: Detail) {
   return task.runs.find((r) => r.mode !== "plan" && ["queued", "working", "review"].includes(r.state));
 }
 
-export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
+export function Board({ theme, layout, navigation, host, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
   const call = useRpc(rpc),
     c = theme.colors;
   const [boardWidth, setBoardWidth] = useState(0);
@@ -502,7 +501,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       const last = target.runs.find((v) => v.mode !== "plan");
       const parts = [target.id, mode, targetRevision, last?.id ?? "first"];
       if (mode === "delegate" || mode === "batch") {
-        const policy = await call({ op: "project.modelPolicy", args: { id: target.project_id } });
+        const policy = await call({ op: "board.modelPolicy", args: {} });
         if (policy && typeof policy === "object" && "revision" in policy) parts.push(String(policy.revision));
         for (const child of target.children) parts.push(child.id + "-" + child.revision);
       }
@@ -704,6 +703,7 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {!tid && <>
       {line(chosenProject?.title ?? "전체 프로젝트", true)}
       <View style={row}>
+        {button("전역 모델 설정", openModelSettings)}
         {button("전체 프로젝트", () => { setPid(""); choose(""); })}
         {projects.map((p) =>
           button(
@@ -741,7 +741,6 @@ export function Board({ theme, layout, navigation, host }: PluginScreenProps) {
       {projectForm && (
         <View style={box}>
           {field("프로젝트 이름", title, setTitle)}
-          {projectForm === "edit" && chosenProject && <ModelPolicy key={chosenProject.id} id={chosenProject.id} theme={theme} />}
           {line("프로젝트 폴더 · " + (cwd || "전용 폴더 자동 생성"))}
           {button("프로젝트 폴더 선택", () => openPicker("project", cwd))}
           {!!cwd && button("선택 해제", () => setCwd(""))}

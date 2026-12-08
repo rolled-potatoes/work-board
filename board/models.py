@@ -1,4 +1,4 @@
-"""Project model policies and revision-bound assignment decisions."""
+"""Board model policy and revision-bound assignment decisions."""
 import json
 import os
 import re
@@ -19,8 +19,6 @@ DEFAULTS = {
 }
 
 SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS model_policy(project_id TEXT PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
-       revision INTEGER NOT NULL, cells TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS model_choices(task_id TEXT REFERENCES tasks ON DELETE CASCADE,
        purpose TEXT, selection TEXT NOT NULL, PRIMARY KEY(task_id,purpose))""",
     """CREATE TABLE IF NOT EXISTS model_messages(job_id TEXT PRIMARY KEY REFERENCES jobs ON DELETE CASCADE,
@@ -35,26 +33,61 @@ SCHEMA = (
        evidence TEXT NOT NULL)""",
 )
 
-def policy(s, id):
-    s.project(id)
-    row = s.one("SELECT revision,cells FROM model_policy WHERE project_id=?", id)
-    cells = {k: [v] for k, v in DEFAULTS.items()}
+def migrate_policy(s):
+    s.db.execute("""CREATE TABLE IF NOT EXISTS board_model_policy(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
+        cells TEXT NOT NULL, conflicts TEXT NOT NULL)""")
+    if not s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_policy'"):
+        return
+    rows = s.rows("SELECT revision,cells FROM model_policy")
+    if rows:
+        previous = [json.loads(row["cells"]) for row in rows]
+        cells, conflicts = {}, {}
+        for cell, default in DEFAULTS.items():
+            versions = []
+            for policy_cells in previous:
+                values = policy_cells.get(cell, [default])
+                if values not in versions:
+                    versions.append(values)
+            if len(versions) == 1:
+                cells[cell] = versions[0]
+            else:
+                cells[cell] = []
+                conflicts[cell] = versions
+        # Pending choices from the project-scoped policy must be made again.
+        revision = max(row["revision"] for row in rows) + 1
+        s.db.execute("INSERT INTO board_model_policy VALUES(1,?,?,?)",
+                     (revision, dump(cells), dump(conflicts)))
+    s.db.execute("DROP TABLE model_policy")
+
+
+def policy(s):
+    row = s.one("SELECT revision,cells,conflicts FROM board_model_policy WHERE singleton=1")
     if row:
-        cells.update(json.loads(row["cells"]))
-    return {"revision": row["revision"] if row else 1, "cells": cells}
+        return {"revision": row["revision"], "cells": json.loads(row["cells"]),
+                "conflicts": json.loads(row["conflicts"])}
+    return {"revision": 1, "cells": {k: [v] for k, v in DEFAULTS.items()}, "conflicts": {}}
+
+
+def project_policy(s, id):
+    # Older planning conversations can still read the active policy.
+    s.project(id)
+    return policy(s)
 
 
 def project_cwd(s, project):
     return project["cwd"] or str(s.path.parent / (s.path.name + ".workspaces") / project["id"])
 
 
-def host_catalog(s, id, providers=None):
+def host_catalog(s, id=None, providers=None):
     from .worker import exchange
-    project = s.project(id)
-    cwd = project_cwd(s, project)
-    if not project["cwd"]:
-        Path(cwd).mkdir(parents=True, exist_ok=True, mode=0o700)
-    request = {"op": "catalog", "cwd": cwd, "run_id": id, "agent_id": None}
+    cwd = str(s.path.parent)
+    if id is not None:
+        project = s.project(id)
+        cwd = project_cwd(s, project)
+        if not project["cwd"]:
+            Path(cwd).mkdir(parents=True, exist_ok=True, mode=0o700)
+    request = {"op": "catalog", "cwd": cwd, "run_id": id or "board", "agent_id": None}
     if providers:
         request["providers"] = providers
     try:
@@ -64,29 +97,29 @@ def host_catalog(s, id, providers=None):
     return {"cwd": cwd, **data}
 
 
-def edit(s, id, cell, candidates, expected_revision):
+def edit(s, cell, candidates, expected_revision):
     require(cell in DEFAULTS, "등급·역할을 확인하세요.")
     require(candidates and len(set(candidates)) == len(candidates) and all(
         re.fullmatch(r"[\w.-]+/[\w./:-]+@[\w.-]+", value) for value in candidates),
         "후보는 중복 없는 공급자/모델@effort 목록입니다. 첫 후보를 기본값으로 사용합니다.")
     require(cell != "initial.po" or len(candidates) == 1, "첫 판정 PO는 한 조합을 지정하세요.")
     providers = sorted({value.split("/", 1)[0] for value in candidates})
-    catalog = host_catalog(s, id, providers)
+    catalog = host_catalog(s, providers=providers)
     for error in catalog["errors"]:
         raise BoardError(f'{error["provider"]} 모델 목록 조회 실패. 연결 후 다시 저장하세요. {error["message"]}')
     supported = {f'{m["provider"]}/{m["model"]}@{effort}' for m in catalog["models"] for effort in m["efforts"]}
     for value in candidates:
         require(value in supported, f"현재 호스트가 지원하지 않는 조합입니다. 목록에서 다시 선택하세요. {value}")
     with s.transaction():
-        require(project_cwd(s, s.project(id)) == catalog["cwd"], "프로젝트 경로가 변경됐습니다. 다시 조회하세요.")
-        previous = policy(s, id)
+        previous = policy(s)
         require(previous["revision"] == expected_revision, "모델 설정이 변경됐습니다. 다시 조회하세요.")
         if previous["cells"][cell] != candidates:
             previous["cells"][cell] = candidates
-            s.db.execute("""INSERT INTO model_policy VALUES(?,?,?) ON CONFLICT(project_id)
-                            DO UPDATE SET revision=excluded.revision,cells=excluded.cells""",
-                         (id, expected_revision + 1, dump(previous["cells"])))
-        return policy(s, id)
+            previous["conflicts"].pop(cell, None)
+            s.db.execute("""INSERT INTO board_model_policy VALUES(1,?,?,?) ON CONFLICT(singleton)
+                            DO UPDATE SET revision=excluded.revision,cells=excluded.cells,conflicts=excluded.conflicts""",
+                         (expected_revision + 1, dump(previous["cells"]), dump(previous["conflicts"])))
+        return policy(s)
 
 
 def cell_for(task, purpose, parent=None):
@@ -100,9 +133,15 @@ def cell_for(task, purpose, parent=None):
     return grade + (".worker" if purpose == "worker" else ".po")
 
 
-def decision(task, settings, cell, choice, selector, reason):
+def candidates_for(settings, cell):
     candidates = settings["cells"][cell]
-    require(choice in candidates, "프로젝트 모델 설정의 허용 후보에서 선택하세요.")
+    require(candidates, f"{cell}의 이전 프로젝트 설정이 서로 다릅니다. 작업 보드 전역 설정에서 후보를 저장하세요.")
+    return candidates
+
+
+def decision(task, settings, cell, choice, selector, reason):
+    candidates = candidates_for(settings, cell)
+    require(choice in candidates, "작업 보드 전역 모델 설정의 허용 후보에서 선택하세요.")
     return {"cell": cell, "task_id": task["id"], "task_revision": task["revision"],
             "policy_revision": settings["revision"], "default": candidates[0], "selected": choice,
             "selector": text(selector, "선택자"), "reason": text(reason, "선택 이유"), "selected_at": now()}
@@ -111,7 +150,7 @@ def decision(task, settings, cell, choice, selector, reason):
 def choose(s, task_id, purpose, choice, reason, expected_revision, policy_revision, *, actor=None):
     task = s.task(task_id)
     check_revision(task, expected_revision)
-    settings = policy(s, task["project_id"])
+    settings = policy(s)
     require(settings["revision"] == policy_revision, "후보 설정 판본을 다시 확인하세요.")
     require(purpose in ("planning", "worker", "review", "batch", "batchReview"), "선택 목적을 확인하세요.")
     parent = s.task(task["parent_id"]) if task["parent_id"] else None
@@ -141,10 +180,10 @@ def planner_for(s, task, actor=None):
 
 def resolve(s, task, purpose, settings, parent=None, *, first=False, secretary=None):
     cell = cell_for(task, purpose, parent)
-    candidates = settings["cells"][cell]
+    candidates = candidates_for(settings, cell)
     if secretary:
         require(secretary.get("policy_revision", settings["revision"]) == settings["revision"],
-                "모델 후보가 변경됐습니다. 프로젝트 설정을 다시 조회하세요.")
+                "모델 후보가 변경됐습니다. 전역 설정을 다시 조회하세요.")
         choice = secretary.get("choice")
         require(choice or len(candidates) == 1, "비서가 작업 내용에 맞는 PO 후보와 이유를 지정하세요.")
         return decision(task, settings, cell, choice or candidates[0], secretary["secretary_url"],
@@ -204,10 +243,10 @@ def replace(s, id, job_id, request_id, choice, reason, expected_revision, policy
     require(job["phase"] == "blocked", "호스트가 전송 전에 거절한 배정만 교체할 수 있습니다.")
     check_revision(subject, expected_revision)
     require(subject["revision"] == old["task_revision"], "카드 판본이 달라졌습니다. 배정 범위를 확인하세요.")
-    settings = policy(s, subject["project_id"])
+    settings = policy(s)
     require(settings["revision"] == policy_revision, "설정 판본을 다시 확인하세요.")
     if selector == "Workboard":
-        require(choice == settings["cells"][old["cell"]][0], "단독 기획은 현재 기본값을 사용하세요.")
+        require(choice == candidates_for(settings, old["cell"])[0], "단독 기획은 현재 기본값을 사용하세요.")
     selected = decision(subject, settings, old["cell"], choice, selector, reason)
     message_id = uid()
     s.db.execute("INSERT INTO model_replacements VALUES(?,?,?,?,?,?,?)",
@@ -259,7 +298,7 @@ def continue_plan(s, id, expected_revision, *, actor=None):
     if existing:
         return existing
     snap = snapshot(s, task)
-    selected = resolve(s, task, "planning", policy(s, task["project_id"]))
+    selected = resolve(s, task, "planning", policy(s))
     snap.update(model_selection=selected, assignment=active_assignment(s, run))
     prompt = launch_prompt(dict(run, snapshot=snap))
     return {"id": queue_turn(s, run, run, kind, selected, prompt)}

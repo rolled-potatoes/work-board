@@ -6,13 +6,13 @@ import { modelCatalog, PreSendRefusal, supported } from "../runner/catalog.mjs";
 
 function fixture() {
   const calls=[];
-  const agent={ id:"po",status:"idle",runtimeInfo:{provider:"codex",model:"sol",thinkingOptionId:"medium"},
+  const agent={ id:"po",cwd:"/project",status:"idle",runtimeInfo:{provider:"codex",model:"sol",thinkingOptionId:"medium"},
     current:()=>({provider:"codex"}),refresh:async()=>{},send:async()=>calls.push("send") };
   const catalog={providers:{waitForReady:async()=>({entries:[{provider:"codex",status:"ready"}]}),listModels:async()=>({models:[{id:"astra",thinkingOptions:[{id:"high"}]}]})}};
   const daemon={listAgentTimelinePrompts:async()=>({prompts:[]}),
     setAgentModel:async(_id,model)=>{calls.push("model");agent.runtimeInfo.model=model;},
     setAgentThinkingOption:async(_id,effort)=>{calls.push("effort");agent.runtimeInfo.thinkingOptionId=effort;}};
-  const q={message_id:"one",prompt:"[Workboard one]\n검수",selection:{selected:"codex/astra@high"}};
+  const q={cwd:"/project",message_id:"one",prompt:"[Workboard one]\n검수",selection:{selected:"codex/astra@high"}};
   const send=(queue=async()=>({pending:false}))=>sendSelected(catalog,daemon,agent,q,queue);
   return {agent,daemon,q,calls,send,catalog};
 }
@@ -62,4 +62,17 @@ test("catalog distinguishes an explicit effort from an unconfirmed default or di
   await supported(catalog, "codex/only@high", "/project");
   for (const selection of ["codex/only@ultra","codex/unknown@high","withdrawn/only@high"])
     await assert.rejects(supported(catalog, selection, "/project"), PreSendRefusal);
+});
+
+test("a reused PO checks support in both the card directory and its actual conversation directory", async () => {
+  const f = fixture();
+  f.agent.cwd = "/existing-po";
+  const checked = [];
+  f.catalog.providers.listModels = async (_provider, {cwd}) => {
+    checked.push(cwd);
+    return {models: [{id:"astra", thinkingOptions: cwd === "/project" ? [{id:"high"}] : []}]};
+  };
+  await assert.rejects(f.send(), PreSendRefusal);
+  assert.deepEqual(checked, ["/project", "/existing-po"]);
+  assert.deepEqual(f.calls, []);
 });

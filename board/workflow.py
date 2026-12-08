@@ -42,7 +42,7 @@ def predecessors(s, task):
 
 def prepare_models(s, mode, snap, assignment=None):
     task = snap["task"]
-    settings = models.policy(s, task["project_id"])
+    settings = models.policy(s)
     if mode == "plan":
         purpose = "planning" if task["grade"] and not assignment else "assignment"
         chosen = models.resolve(s, task, purpose, settings, first=True, secretary=assignment)
@@ -139,7 +139,7 @@ def task_detail(s, id):
 
 
 def selection_context(s, task):
-    return {"revision": task["revision"], "policy": models.policy(s, task["project_id"])["revision"],
+    return {"revision": task["revision"], "policy": models.policy(s)["revision"],
             "children": {child["id"]: child["revision"] for child in s.children(task["id"])}}
 
 
@@ -175,7 +175,7 @@ def start(s, task_id, mode, request_id=None, expected_revision=None, reviewer=No
                               ORDER BY j.rowid DESC LIMIT 1""", planner["id"])
             selected = json.loads(latest["selection"]) if latest else original
             require(selected, "담당 PO에게 모델 조합을 지정해 기획을 다시 배정하세요.")
-            prompt = (f"카드 {task_id}의 {mode} 배정에 필요한 후보를 선택하세요. task_show와 project_modelPolicy를 "
+            prompt = (f"카드 {task_id}의 {mode} 배정에 필요한 후보를 선택하세요. task_show와 board_modelPolicy를 "
                       "조회하고 task_chooseModel에 카드·정책 판본과 한 문장 근거를 보내세요. 개별은 worker·review, "
                       "배치는 부모 batch와 위임할 자식 각각의 worker·batchReview입니다. 후보가 여러 개인 칸을 "
                       "모두 저장하면 보드가 원래 요청을 재개합니다. 별도 배정을 시작하지 마세요.")
@@ -383,7 +383,7 @@ def advance(s, parent_id):
                             ORDER BY rowid DESC LIMIT 1""", root["id"], task["id"])
         if rejected and "child_models" in frozen:
             parent = s.task(parent_id)
-            settings = models.policy(s, task["project_id"])
+            settings = models.policy(s)
             try:
                 snap.update(task=task, parent=parent,
                             model_selection=models.resolve(s, task, "worker", settings),

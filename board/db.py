@@ -87,7 +87,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 6:
+        if version != 7:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -109,8 +109,11 @@ class Store:
                     from .models import SCHEMA as MODELS_SCHEMA
                     for statement in MODELS_SCHEMA:
                         self.db.execute(statement)
-                    self.db.execute("PRAGMA user_version=6")
-                elif version != 6:
+                if version in range(7):
+                    from .models import migrate_policy
+                    migrate_policy(self)
+                    self.db.execute("PRAGMA user_version=7")
+                elif version != 7:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):

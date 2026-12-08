@@ -9,8 +9,10 @@ from .db import BoardError, dump
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DESCRIPTIONS = {
     "project.modelCatalog": "Read the host models and supported efforts for this project directory.",
-    "project.modelPolicy": "Read all grade and role candidates, default first, with the project policy revision.",
-    "project.editModels": "Save one model policy cell. Candidate format is provider/model@effort, default first.",
+    "board.modelPolicy": "Read the shared board policy revision and grade and role candidates, default first.",
+    "board.modelCatalog": "Read the settings host model and effort catalog.",
+    "project.modelPolicy": "Read the shared board policy for an existing project.",
+    "board.editModels": "Save one board-wide model policy cell. Candidate format is provider/model@effort, default first.",
     "task.chooseModel": "Assigned PO: choose a permitted combination and reason for planning, worker, batch, review or batchReview.",
     "run.replaceModel": "Explicitly replace a host-refused assignment with an allowed combination and a new request ID.",
     "run.assignPlan": "Secretary: assign a graded planning turn or request grading. Pass your conversation address and scope.",

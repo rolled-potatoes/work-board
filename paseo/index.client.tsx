@@ -8,6 +8,7 @@ import type {
   PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { ModelPolicy } from "./client/model-policy";
 import { Board } from "./client/board";
 import { Decisions } from "./client/decisions";
 
@@ -46,10 +47,13 @@ export default function contribute(client: PluginClientContext) {
     }
     return inbox;
   }
+  client.addSettingsScreen({ id: "models", title: "전역 모델 설정", icon: "Settings",
+    Component: props => <ModelPolicy key={props.host.id} theme={props.theme} />,
+  });
   client.addScreen({
     id: "board",
     title: "작업 보드",
-    Component: (props) => <Board key={props.host.id} {...props} />,
+    Component: (props) => <Board key={props.host.id} {...props} openModelSettings={() => client.openSettings("models")} />,
   });
   client.addSidebarHeaderItem({
     id: "board",

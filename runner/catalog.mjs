@@ -35,6 +35,6 @@ export async function supported(paseo, selected, cwd) {
   const catalog = await modelCatalog(paseo, cwd, [value.provider]);
   if (catalog.errors.length) throw new Error("호스트 모델 목록 조회 실패: " + catalog.errors[0].message);
   if (!catalog.models.some(m => m.model === value.model && m.efforts.includes(value.effort)))
-    throw new PreSendRefusal("호스트가 지원하지 않는 조합입니다. 프로젝트 모델 설정에서 확인하세요. " + selected);
+    throw new PreSendRefusal("호스트가 지원하지 않는 조합입니다. 이 프로젝트의 실행 경로와 작업 보드 전역 후보를 확인하세요. " + selected);
   return value;
 }

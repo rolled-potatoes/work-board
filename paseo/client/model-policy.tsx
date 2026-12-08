@@ -4,7 +4,11 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import { rpc } from "../shared/board";
 
-const policy = z.object({ revision: z.number(), cells: z.record(z.string(), z.array(z.string())) });
+const policy = z.object({
+  revision: z.number(),
+  cells: z.record(z.string(), z.array(z.string())),
+  conflicts: z.record(z.string(), z.array(z.array(z.string()))),
+});
 const catalogSchema = z.object({
   models: z.array(z.object({ provider: z.string(), model: z.string(), efforts: z.array(z.string()) })),
   errors: z.array(z.object({ provider: z.string(), message: z.string() })),
@@ -15,7 +19,7 @@ function label(cell: string) {
   return grade + " · " + (role === "worker" ? "작업자" : "PO");
 }
 
-export function ModelPolicy({ id, theme }: { id: string; theme: PluginScreenProps["theme"] }) {
+export function ModelPolicy({ theme }: { theme: PluginScreenProps["theme"] }) {
   const call = useRpc(rpc);
   const c = theme.colors;
   const [settings, setSettings] = useState<z.infer<typeof policy>>();
@@ -34,27 +38,27 @@ export function ModelPolicy({ id, theme }: { id: string; theme: PluginScreenProp
   const model = models.find(m => m.model === modelId);
   useEffect(() => {
     let active = true;
-    call({ op: "project.modelPolicy", args: { id } })
+    call({ op: "board.modelPolicy", args: {} })
       .then(value => { if (active) setSettings(policy.parse(value)); })
       .catch(error => { if (active) setStatus(String(error)); });
     return () => { active = false; };
-  }, [call, id, reload]);
+  }, [call, reload]);
   useEffect(() => {
     if (!cell) return;
     let active = true;
     setCatalog(undefined);
     setCatalogError("");
-    call({ op: "project.modelCatalog", args: { id } })
+    call({ op: "board.modelCatalog", args: {} })
       .then(value => { if (active) setCatalog(catalogSchema.parse(value)); })
       .catch(error => { if (active) setCatalogError(String(error)); });
     return () => { active = false; };
-  }, [call, id, cell, reload]);
+  }, [call, cell, reload]);
   async function save() {
     if (busy) return;
     setBusy(true);
     setStatus("후보를 저장하고 있습니다.");
     try {
-      const value = await call({ op: "project.editModels", args: { id, cell, candidates: draft, expected_revision: editRevision } });
+      const value = await call({ op: "board.editModels", args: { cell, candidates: draft, expected_revision: editRevision } });
       setSettings(policy.parse(value));
       setCell("");
       setStatus(label(cell) + " 후보를 저장했습니다.");
@@ -79,14 +83,16 @@ export function ModelPolicy({ id, theme }: { id: string; theme: PluginScreenProp
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
   return <View style={{ gap: 8, padding: 12, backgroundColor: c.surface1 }}>
     <Text accessibilityRole="header" style={{ color: c.foreground, fontWeight: "700" }}>등급별 모델과 추론 강도</Text>
+    {settings && <Text style={{ color: c.foregroundMuted }}>모든 프로젝트에 적용 · 정책 판본 {settings.revision}</Text>}
     {Object.entries(settings?.cells ?? {}).map(([key, values]) => (
       <View key={key} style={{ backgroundColor: c.surface0, padding: 8, gap: 6 }}>
-        {button(label(key) + " · " + values[0], () => {
+        {button(label(key) + " · " + (values[0] ?? "전역 후보 선택 필요"), () => {
           setCell(cell === key ? "" : key);
           setDraft(values); setProvider(""); setModelId(""); setEditRevision(settings!.revision); setStatus("");
         }, false, false, cell === key)}
         {values.length > 1 && <Text style={{ color: c.foregroundMuted }}>추가 후보 · {values.slice(1).join(", ")}</Text>}
         {cell === key && <>
+          {settings?.conflicts[key]?.map(values => <Text key={values.join(",")} style={{ color: c.foregroundMuted }}>이전 설정 · {values.join(", ")}</Text>)}
           {draft.map((value, index) => <View style={row} key={value}>
             <Text style={{ color: c.foreground }}>{index === 0 ? "기본값" : "후보"} · {value}{supportNote(value)}</Text>
             {index > 0 && button("기본값으로 지정 · " + value, () => setDraft([value, ...draft.filter(v => v !== value)]))}

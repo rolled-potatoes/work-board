@@ -41,7 +41,9 @@ export async function sendSelected(paseo, daemon, agent, q, queue) {
   if (!provider) throw new Error("기존 PO 대화의 공급자를 조회할 수 없습니다.");
   if (provider !== parts(selected).provider)
     throw new PreSendRefusal("기존 PO 대화는 " + provider + " 공급자입니다. 같은 공급자의 허용 조합으로 재선택하세요.");
-  const value = await supported(paseo, selected, q.cwd);
+  if (!agent.cwd) throw new Error("기존 PO 대화의 실행 경로를 확인할 수 없습니다.");
+  if (q.cwd !== agent.cwd) await supported(paseo, selected, q.cwd);
+  const value = await supported(paseo, selected, agent.cwd);
   async function idle() {
     await agent.refresh();
     if (agent.status !== "idle" || agent.activeTurn || agent.pendingPermissions?.length || (await queue(agent.id, q.message_id)).pending)

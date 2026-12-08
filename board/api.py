@@ -42,9 +42,11 @@ def resume(s, id):
 
 # Positional parameters, optional parameters, implementation.
 OPERATIONS = {
-    "project.modelPolicy": (("id",), (), models.policy),
+    "board.modelPolicy": ((), (), models.policy),
+    "board.modelCatalog": ((), (), models.host_catalog),
+    "board.editModels": (("cell", "candidates", "expected_revision"), (), models.edit),
+    "project.modelPolicy": (("id",), (), models.project_policy),
     "project.modelCatalog": (("id",), (), models.host_catalog),
-    "project.editModels": (("id", "cell", "candidates", "expected_revision"), (), models.edit),
     "task.chooseModel": (("task_id", "purpose", "choice", "reason", "expected_revision", "policy_revision"), (), models.choose),
     "run.replaceModel": (("id", "job_id", "request_id", "choice", "reason", "expected_revision", "policy_revision"), (), models.replace),
     "run.assignPlan": (("task_id", "request_id", "expected_revision", "secretary_url", "instruction"),
@@ -84,7 +86,7 @@ OPERATIONS = {
     "decision.retry": (("id",), (), decisions.retry),
 }
 LISTS = {"candidates", "after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
-READS = {"project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
+READS = {"board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
          "grade": list(cards.GRADES)}
@@ -167,6 +169,8 @@ def authorize(s, actor, name, args):
     def in_scope(id):
         return id == card_id or s.task(id)["parent_id"] == card_id
 
+    if name == "board.modelPolicy":
+        return
     if name in ("project.show", "project.modelPolicy", "project.modelCatalog") and args["id"] == card["project_id"]:
         return
     if run["mode"] == "plan":
@@ -221,7 +225,7 @@ def invoke(s, name, args, *, actor=None, wake=True):
     if name == "run.verifyCompletion":
         authorize(s, actor, name, args)
         return completion.verify(s, **args)
-    if name in ("project.editModels", "project.modelCatalog"):
+    if name in ("board.editModels", "board.modelCatalog", "project.modelCatalog"):
         actor = assigned_actor(s, actor, name, args)
         authorize(s, actor, name, args)
         return OPERATIONS[name][2](s, **args)
