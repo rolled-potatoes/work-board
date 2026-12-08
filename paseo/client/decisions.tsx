@@ -1,5 +1,5 @@
-import { useSyncExternalStore, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useLayoutEffect, useSyncExternalStore, useRef, useState } from "react";
+import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import { getPaseoClient, useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
@@ -72,20 +72,25 @@ function Question({ item, colors, navigation, save }: {
     }
   }
 
-  function button(title: string, onPress: () => void, disabled = false, disclosure?: boolean) {
+  function button(title: string, onPress: () => void, disabled = false, disclosure?: boolean, primary = false) {
     return (
       <Pressable accessibilityRole="button" accessibilityState={{ disabled, expanded: disclosure }} aria-expanded={disclosure}
         disabled={disabled} onPress={onPress}
-        style={{ ...border, padding: 8, alignSelf: "flex-start", opacity: disabled ? 0.5 : 1 }}>
-        {label(title, true)}
+        style={{ ...border, padding: 8, alignSelf: "flex-start", maxWidth: "100%",
+          backgroundColor: primary ? colors.accent : colors.surface1, opacity: disabled ? 0.55 : 1 }}>
+        <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontWeight: "700" }}>{title}</Text>
       </Pressable>
     );
   }
 
   return (
     <View style={{ ...border, backgroundColor: colors.surface0, padding: 14, gap: 8 }}>
-      {label(item.context.project_title + " / " + item.context.task_title)}
-      {label(item.question, true)}
+      <Text selectable style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+        {item.context.project_title} / {item.context.task_title}
+      </Text>
+      <Text selectable accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "700" }}>
+        {item.question}
+      </Text>
       {label(reviewSummary ? "검수 결과와 대상" : "영향받는 작업", true)}
       {label(reviewSummary ?? item.impact, false, expanded ? undefined : 3)}
       {label("권고와 이유", true)}
@@ -109,22 +114,24 @@ function Question({ item, colors, navigation, save }: {
           {item.options.map((option) => <View key={option}>{label(option)}</View>)}
         </>}
       </View>}
-      {pending && label("답변 대기")}
       {pending && item.options.map((option) => (
         <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: choice === option }}
-          disabled={busy} onPress={() => { select(option); setInput(""); }}
+          aria-checked={choice === option} disabled={busy} onPress={() => { select(option); setInput(""); }}
           style={{ ...border, borderColor: choice === option ? colors.foreground : colors.border, padding: 8 }}>
           {label((choice === option ? "● " : "○ ") + option)}
         </Pressable>
       ))}
-      {replacement && label("새 결정 요청으로 교체됨")}
+      {replacement && label(item.answer === null ? "미응답 · 새 요청으로 교체됨" : "새 요청으로 교체됨")}
       {item.answer !== null && <>
         {label("내 답변", true)}
         {label(item.answer)}
-        {savedReason && label(savedReason)}
+        {savedReason && <>
+          {label("결정 사유", true)}
+          {label(savedReason)}
+        </>}
         {item.delivery && label(deliveryText[item.delivery])}
         {item.delivery_error && label(item.delivery_error)}
-        {!replacement && item.delivery === "failed" && button("다시 전달", () => void submit("decision.retry"), busy)}
+        {!replacement && item.delivery === "failed" && button(busy ? "다시 전달하는 중…" : "다시 전달", () => void submit("decision.retry"), busy)}
       </>}
       {pending && (
         <>
@@ -136,44 +143,114 @@ function Question({ item, colors, navigation, save }: {
           <TextInput accessibilityLabel={item.question + " 직접 입력"} multiline value={input} editable={!busy}
             style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }}
             onChangeText={(value) => { setInput(value); select(""); }} /></>}
-          {button("답변 제출", () => void submit("decision.answer", choice ? { choice, ...(reason.trim() ? { reason } : {}) } : { answer: input }),
-            busy || (!choice && !input.trim()))}
+          {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice, ...(reason.trim() ? { reason } : {}) } : { answer: input }),
+            busy || (!choice && !input.trim()), undefined, true)}
         </>
       )}
-      {!!error && <Text accessibilityRole="alert" style={{ color: colors.foreground }}>{error}</Text>}
+      {!!error && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{error}</Text>}
     </View>
   );
 }
 
+const tabs = [
+  { id: "pending", title: "응답 대기", empty: "응답할 질문이 없습니다" },
+  { id: "completed", title: "응답 완료", empty: "응답 완료 이력이 없습니다" },
+] as const;
+type Tab = typeof tabs[number]["id"];
+
 export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps & { inbox: Inbox }) {
   const call = useRpc(rpc);
-  const { questions, questionError: error, permissions, permissionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
-  const items = questions ?? [];
+  const { questions, questionError, permissions, permissionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
   const colors = theme.colors;
+  const [tab, setTab] = useState<Tab>("pending");
+  const activeTab = useRef(tab);
+  const tabRefs = useRef<Partial<Record<Tab, View | null>>>({});
+  const scroll = useRef<NativeScrollView>(null);
+  const offsets = useRef({ pending: 0, completed: 0 });
+  const restoring = useRef(false);
+  const [notice, setNotice] = useState<{ id: string; message: string }>();
+  const focusPending = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!restoring.current) return;
+    const frame = requestAnimationFrame(() => {
+      scroll.current?.scrollTo({ y: offsets.current[tab], animated: false });
+      restoring.current = false;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [tab]);
+
+  useLayoutEffect(() => {
+    if (focusPending.current) {
+      focusPending.current = false;
+      tabRefs.current.pending?.focus();
+    }
+  }, [notice]);
+
+  function selectTab(next: Tab) {
+    if (activeTab.current === next) return;
+    // The last web scroll event can arrive after the tab press.
+    const node = scroll.current?.getScrollableNode();
+    if (!restoring.current && typeof node?.scrollTop === "number") {
+      offsets.current[activeTab.current] = node.scrollTop;
+    }
+
+    activeTab.current = next;
+    restoring.current = true;
+    setTab(next);
+  }
 
   async function save(op: "decision.answer" | "decision.retry", args: Record<string, string>) {
-    inbox.applyQuestion(userDecision.parse(await call({ op, args })));
-    await inbox.refresh();
+    const saved = userDecision.parse(await call({ op, args }));
+    if (op === "decision.answer") {
+      focusPending.current = activeTab.current === "pending";
+      setNotice({ id: saved.id, message: "답변을 저장했습니다." });
+    }
+    inbox.applyQuestion(saved);
+    void inbox.refresh();
   }
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-      <Permissions key={host.id} theme={theme} host={host} navigation={navigation}
-        pending={permissions} error={permissionError} inbox={inbox} />
-      {!!error && <Text accessibilityRole="alert" style={{ color: colors.foreground }}>{error}</Text>}
-      {!questions && !error && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
-      {questions && items.length === 0 && <Text style={{ color: colors.foreground }}>등록된 결정 질문이 없습니다.</Text>}
-      {[false, true].map((answered) => {
-        const group = items.filter(item => isPendingQuestion(item) === !answered);
-        return group.length > 0 && (
-          <View key={String(answered)} style={{ gap: 12 }}>
-            <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "700", fontSize: 18 }}>
-              {answered ? "내가 답변한 질문" : "내 결정이 필요한 질문"}
-            </Text>
-            {group.map((item) => <Question key={item.id} item={item} colors={colors} navigation={navigation} save={save} />)}
-          </View>
-        );
-      })}
-    </ScrollView>
+    <View style={{ flex: 1, backgroundColor: colors.surface1 }}>
+      <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 8, padding: 12 }}>
+        {tabs.map(({ id, title }) => (
+          <Pressable key={id} ref={(node) => { tabRefs.current[id] = node; }}
+            nativeID={`decision-tab-${id}`} accessibilityRole="tab" tabIndex={0} accessibilityState={{ selected: tab === id }}
+            aria-selected={tab === id} aria-controls={`decision-panel-${id}`} onPress={() => selectTab(id)}
+            style={{ flexShrink: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8,
+              borderWidth: 1, borderColor: tab === id ? colors.accent : colors.border,
+              backgroundColor: tab === id ? colors.surface2 : colors.surface0 }}>
+            <Text style={{ color: colors.foreground, fontWeight: tab === id ? "700" : "400" }}>{title}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text role="status" aria-live="polite" accessibilityLiveRegion="polite"
+        style={{ color: colors.foreground, paddingHorizontal: 16, paddingBottom: notice ? 8 : 0 }}>
+        {notice && <Text key={notice.id}>{notice.message}</Text>}
+      </Text>
+      {!!questionError && <Text accessibilityRole="alert"
+        style={{ color: colors.statusDanger, paddingHorizontal: 16, paddingBottom: 8 }}>{questionError}</Text>}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}
+        scrollEventThrottle={16} onScroll={({ nativeEvent }) => {
+          if (!restoring.current) offsets.current[activeTab.current] = nativeEvent.contentOffset.y;
+        }}>
+        <Permissions theme={theme} host={host} navigation={navigation}
+          pending={permissions} error={permissionError} inbox={inbox} />
+        {tabs.map(({ id, empty }) => {
+          const items = questions?.filter(item => isPendingQuestion(item) === (id === "pending"));
+          const visible = tab === id;
+          return (
+            <View key={id} nativeID={`decision-panel-${id}`} role="tabpanel"
+              aria-labelledby={`decision-tab-${id}`} aria-hidden={!visible}
+              importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
+              style={{ display: visible ? "flex" : "none", gap: 12 }}>
+              {!items && !questionError && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
+              {items?.length === 0 && <Text style={{ color: colors.foreground }}>{empty}</Text>}
+              {items?.map(item => <Question key={item.id} item={item} colors={colors} navigation={navigation} save={save} />)}
+            </View>
+          );
+        })}
+      </ScrollView>
+    </View>
   );
 }
