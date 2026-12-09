@@ -133,8 +133,14 @@ async function exchange(paseo, q) {
   } else if (q.op === "archive") {
     if (reply.chat_url !== q.chat_url)
       throw new Error("이 실행에 기록된 Paseo 호스트와 대화 주소가 다릅니다.");
-    if (!agent.archivedAt && (agent.activeTurn || agent.pendingPermissions?.length || agent.status === "running"))
-      throw new Error("작업 중인 세션입니다. 대화가 끝난 뒤 다시 시도하세요.");
+    if (!agent.archivedAt) {
+      if (agent.status !== "idle" || agent.activeTurn || agent.pendingPermissions?.length ||
+          agent.current()?.backgroundWork?.count)
+        throw new Error("작업 중이거나 유휴 상태를 확인할 수 없는 세션입니다.");
+      await agent.refresh();
+      if (!agent.archivedAt && (agent.status !== "idle" || agent.activeTurn || agent.pendingPermissions?.length))
+        throw new Error("대화가 끝난 뒤 다시 시도하세요.");
+    }
     reply.archived_at = agent.archivedAt || (await agent.archive()).archivedAt;
   } else if (q.op === "notify") {
     await agent.send(q.prompt, {

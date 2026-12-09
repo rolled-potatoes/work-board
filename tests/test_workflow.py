@@ -68,7 +68,8 @@ class WorkflowTest(unittest.TestCase):
         exchange.return_value = {"archived_at": "today"}
         self.assertEqual(self.call("task.cleanup", id=card), {"archived_sessions": 1, "removed_worktrees": []})
         exchange.assert_called_once_with("paseo", {"op": "archive", "agent_id": plan["id"],
-                                                   "run_id": plan["id"], "chat_url": "paseo://test"})
+                                                   "run_id": plan["id"], "chat_url": "paseo://test",
+                                                   "executor_home": plan["snapshot"]["executor_home"]})
 
     def test_cleanup_candidates_and_selected_removal(self):
         repo = self.path.parent / "repo"

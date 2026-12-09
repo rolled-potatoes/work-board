@@ -123,6 +123,7 @@ def execution_predecessors(s, task):
 
 
 def task_detail(s, id):
+    from .auto_cleanup import summary
     task = s.detail(id)
     allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id))
     if allowed:
@@ -137,6 +138,7 @@ def task_detail(s, id):
     summaries = po.summaries(s, task["project_id"])
     task["children"] = [dict(child, assigned_po=summaries[child["id"]]) for child in task["children"]]
     return dict(task, assigned_po=summaries[id], waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
+                cleanup_resources=summary(s, id),
                 completion=completion.details(s, id) if not task["parent_id"] else None)
 
 

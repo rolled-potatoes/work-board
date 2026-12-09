@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, cleanup, completion, decisions, deletion, models, po, workflow
+from . import activity, auto_cleanup, cards, cleanup, completion, decisions, deletion, models, po, workflow
 from .db import BoardError, now, require
 from .integration import FIELDS as TARGET_FIELDS
 
@@ -27,6 +27,13 @@ def tasks(s, project_id):
     s.project(project_id)
     summaries = po.summaries(s, project_id)
     return [dict(task, assigned_po=summaries[task["id"]]) for task in s.tasks(project_id)]
+
+
+def kanban(s, period, status="active", project_id=""):
+    ps = projects(s, status)
+    ids = [p["id"] for p in ps if not project_id or p["id"] == project_id]
+    return {"projects": ps, "cards": [item for id in ids for item in tasks(s, id)],
+            "visible_roots": activity.visible_roots(s, ids, period)}
 
 
 def runs(s, task_id):
@@ -60,6 +67,8 @@ OPERATIONS = {
     "project.show": (("id",), (), lambda s, id: s.project(id)),
     "project.delete": (("id",), (), deletion.project_delete),
     "project.edit": (("id",), ("title", "cwd", "work_paths"), cards.project_edit),
+    "board.kanban": (("period",), ("status", "project_id"), kanban),
+    "task.cleanupRetry": (("id", "resource_id"), (), auto_cleanup.retry),
     "task.list": (("project_id",), (), tasks),
     "task.show": (("id",), (), workflow.task_detail),
     "task.create": (("project_id", "title"), ("parent_id", *cards.FIELDS[1:]), cards.task_create),
@@ -87,7 +96,7 @@ OPERATIONS = {
     "decision.retry": (("id",), (), decisions.retry),
 }
 LISTS = {"candidates", "after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
-READS = {"board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
+READS = {"board.kanban", "board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
          "grade": list(cards.GRADES)}
@@ -225,7 +234,11 @@ def invoke(s, name, args, *, actor=None, wake=True):
     actor = inherited or actor
     if name == "run.verifyCompletion":
         authorize(s, actor, name, args)
-        return completion.verify(s, **args)
+        result = completion.verify(s, **args)
+        if wake:
+            from .worker import wake_worker
+            wake_worker(s)
+        return result
     if name in ("board.editModels", "board.modelCatalog", "project.modelCatalog"):
         actor = assigned_actor(s, actor, name, args)
         authorize(s, actor, name, args)

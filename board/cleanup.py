@@ -1,6 +1,8 @@
 """Clean up resources attached to a completed card."""
+import fcntl
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -20,13 +22,15 @@ def result_paths(links, cwd):
                 link = unquote(url.path)
             elif "://" in link:
                 continue
-            yield (Path(cwd) / link).resolve()
+            path = Path(link)
+            if path.is_absolute() or cwd:
+                yield (Path(cwd) / path if not path.is_absolute() else path).resolve()
         except (ValueError, OSError, RuntimeError):
             continue
 
 
 def git(*args):
-    return subprocess.run(["git", *map(str, args)], capture_output=True, text=True)
+    return subprocess.run(["git", *map(str, args)], capture_output=True, text=True, timeout=15)
 
 
 def linked_tree(path):
@@ -82,8 +86,23 @@ def removable(path):
     return tree[1]
 
 
+@contextmanager
+def resource_lock(s):
+    with open(str(s.path) + ".cleanup.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def cleanup(s, id, worktrees=()):
+    with resource_lock(s):
+        return manual_cleanup(s, id, worktrees)
+
+
+def manual_cleanup(s, id, worktrees):
+    from .auto_cleanup import identity
+
     selected = list(dict.fromkeys(worktrees))
+    pinned = {}
     if selected:
         allowed = {item["path"]: item["shared"] for item in candidates(s, id)}
         require(set(selected) <= allowed.keys(), "후보 목록이 바뀌었습니다. 다시 열어 선택하세요.")
@@ -93,12 +112,22 @@ def cleanup(s, id, worktrees=()):
                 require(task["status"] != "awaiting" and
                         (task["status"] != "done" or s.can_cleanup(task)),
                         f"공유 카드의 최종 확인을 기다리세요: {task['title']}")
+            pinned[path] = identity(Path(path))
+            recorded = s.one("""SELECT snapshot FROM cleanup_resources WHERE kind='worktree'
+                                AND resource=? ORDER BY rowid DESC LIMIT 1""", path)
+            require(not recorded or json.loads(recorded["snapshot"])["identity"] == pinned[path],
+                    f"완료 기록 이후 워크트리 등록이 바뀌었습니다: {path}")
             removable(path)
     result = archive_sessions(s, id)
     for path in selected:
-        common = removable(path)
-        removed = git("--git-dir", common, "worktree", "remove", "--", path)
-        require(not removed.returncode, f"{path} 정리 실패: {removed.stderr.strip()}")
+        with s.transaction():
+            require(pinned[path] is not None and identity(Path(path)) == pinned[path],
+                    f"워크트리 등록이 바뀌었습니다: {path}")
+            common = removable(path)
+            removed = git("--git-dir", common, "worktree", "remove", "--", path)
+            require(not removed.returncode, f"{path} 정리 실패: {removed.stderr.strip()}")
+            s.db.execute("""UPDATE cleanup_resources SET state='success',reason=NULL
+                            WHERE task_id=? AND kind='worktree' AND resource=? AND state!='success'""", (id, path))
     return dict(result, removed_worktrees=selected)
 
 
@@ -108,16 +137,22 @@ def archive_sessions(s, id):
         pending = s.one("""SELECT 1 FROM jobs j JOIN runs r ON r.id=j.target_id
                            WHERE r.task_id=? AND r.executor='paseo' AND j.phase!='done'""", id)
         require(not pending, "대기 중인 전달이 있습니다. 전달이 끝난 뒤 다시 시도하세요.")
-        runs = s.rows("""SELECT id,agent_id,chat_url FROM runs r WHERE task_id=? AND executor='paseo'
+        runs = s.rows("""SELECT id,agent_id,chat_url,json_extract(snapshot,'$.executor_home') AS executor_home FROM runs r WHERE task_id=? AND executor='paseo'
                          AND json_extract(snapshot,'$.assignment.po_chat_url') IS NULL
                          AND NOT EXISTS (SELECT 1 FROM runs shared WHERE shared.agent_id=r.agent_id AND shared.task_id!=r.task_id)
                          ORDER BY rowid""", id)
     for run in runs:
         require(run["agent_id"] and run["chat_url"], "실행에 연결된 세션을 확인할 수 없습니다.")
+        if s.one("""SELECT 1 FROM cleanup_resources WHERE task_id=? AND kind='session'
+                     AND resource=? AND state='success'""", id, run["chat_url"]):
+            continue
         try:
             reply = worker.exchange("paseo", {"op": "archive", "run_id": run["id"],
-                                              "agent_id": run["agent_id"], "chat_url": run["chat_url"]})
+                                              "agent_id": run["agent_id"], "chat_url": run["chat_url"],
+                                              "executor_home": run["executor_home"]})
         except subprocess.TimeoutExpired as e:
             raise BoardError("Paseo 세션 보관 응답을 기다리다 시간이 초과되었습니다. 다시 시도하세요.") from e
         require(reply.get("archived_at"), "Paseo에서 세션 보관을 확인하지 못했습니다.")
+        s.db.execute("""UPDATE cleanup_resources SET state='success',reason=NULL
+                        WHERE task_id=? AND kind='session' AND resource=? AND state!='success'""", (id, run["chat_url"]))
     return {"archived_sessions": len(runs)}

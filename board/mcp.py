@@ -23,6 +23,8 @@ DESCRIPTIONS = {
     "project.create": "Create a project in an existing absolute directory.",
     "project.delete": "Delete the project, its cards and board execution history.",
     "project.edit": "Edit project name, project directory or work directories for future runs.",
+    "board.kanban": "보드 기간에 해당하는 상위 카드와 상세용 전체 카드 조회",
+    "task.cleanupRetry": "실패한 완료 정리 자원을 다시 대기열에 등록",
     "task.list": "Read the project's board.", "task.show": "Read card, children, revision and run history.",
     "task.create": "Create a card or split a card using parent_id.",
     "task.cleanupPreview": "List linked Git worktrees referenced by completed card results and their shared cards.",

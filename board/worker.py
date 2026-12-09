@@ -25,8 +25,9 @@ ELIGIBLE_JOBS = """FROM jobs j JOIN runs t ON t.id=j.target_id
 
 
 def pending(s):
+    from . import auto_cleanup
     return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " LIMIT 1") or
-                s.one("SELECT 1 FROM decisions WHERE delivery='queued' LIMIT 1"))
+                s.one("SELECT 1 FROM decisions WHERE delivery='queued' LIMIT 1") or auto_cleanup.pending(s))
 
 
 def lock_worker(s):
@@ -329,6 +330,7 @@ def due_jobs(s):
 
 
 def work(s, fd=None):
+    from . import auto_cleanup
     fd = lock_worker(s) if fd is None else fd
     if fd is None:
         return
@@ -350,7 +352,8 @@ def work(s, fd=None):
                     deliver_decision(s, queued["id"])
                 if jobs:
                     list(pool.map(lambda j: deliver(s.path, j), jobs))
-                elif not queued:
+                cleaned = auto_cleanup.deliver_due(s)
+                if not jobs and not queued and not cleaned:
                     time.sleep(1)
     finally:
         if fd is not None:

@@ -7,9 +7,10 @@ import {
   TextInput,
 } from "@getpaseo/plugin/client/ui";
 import { PoButton } from "./po-button";
-import { focusBoardControl } from "./web";
+import { focusBoardControl, readBoardPreferences, writeBoardPreferences } from "./web";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
+  kanban,
   card,
   cleanupCandidates,
   detail,
@@ -69,7 +70,19 @@ const split = (str: string) =>
     .filter(Boolean);
 type Stage = Card["status"];
 const stageOrder = Object.keys(stages) as Stage[];
-const cardWidth = 360;
+const cardWidth = 340;
+const periods = { "24h": "24시간", "7d": "7일", all: "전체" } as const;
+type Period = keyof typeof periods;
+type BoardPreferences = { period: Period; collapsed: Stage[]; expandedCompleted: string[] };
+function loadBoardPreferences(hostId: string): BoardPreferences {
+  const stored = readBoardPreferences(hostId) as Partial<BoardPreferences> | null;
+  return {
+    period: stored?.period === "24h" || stored?.period === "all" ? stored.period : "7d",
+    collapsed: Array.isArray(stored?.collapsed) ? stageOrder.filter((stage) => stored.collapsed!.includes(stage)) : [],
+    expandedCompleted: Array.isArray(stored?.expandedCompleted)
+      ? stored.expandedCompleted.filter((id) => typeof id === "string") : [],
+  };
+}
 const lanePadding = 9;
 const laneBorder = 1;
 const laneWidth = cardWidth + 2 * (lanePadding + laneBorder);
@@ -77,7 +90,7 @@ const laneGap = 10;
 
 const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
-type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean>; cardFocus?: string };
+type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean>; cardFocus?: string; focusStage?: Stage };
 const visit = (id: string): Visit => ({ id, x: 0, y: 0, contextY: 0, expandedRun: "" });
 
 type BoardReturn = {
@@ -94,16 +107,21 @@ const boardReturns = new Map<string, BoardReturn>();
 function ReadingScroll({ page, context = false, ...props }: ScrollViewProps & { page: Visit; context?: boolean }) {
   const scroll = useRef<NativeScrollView>(null);
   const position = context ? "contextY" : "y";
-  const initial = useRef(page[position]);
+  const measured = useRef(false);
+  const [viewport, setViewport] = useState(0);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!viewport || !height) return;
+    const y = Math.min(Math.max(0, page[position]), Math.max(0, height - viewport));
+    page[position] = y;
+    measured.current = true;
+    scroll.current?.scrollTo({ y, animated: false });
+  }, [page, position, viewport, height]);
   return (
     <ScrollView {...props} ref={scroll} scrollEventThrottle={16}
-      onContentSizeChange={() => {
-        if (initial.current && scroll.current) {
-          scroll.current.scrollTo({ y: initial.current, animated: false });
-          initial.current = 0;
-        }
-      }}
-      onScroll={({ nativeEvent }) => { page[position] = nativeEvent.contentOffset.y; }}
+      onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout.height)}
+      onContentSizeChange={(_, nextHeight) => setHeight(nextHeight)}
+      onScroll={({ nativeEvent }) => { if (measured.current) page[position] = nativeEvent.contentOffset.y; }}
     />
   );
 }
@@ -160,8 +178,15 @@ function activeRun(task: Detail) {
 }
 
 export function Board({ theme, layout, navigation, host, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
-  const call = useRpc(rpc),
-    c = theme.colors;
+  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, openModelSettings }} />;
+}
+
+function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host"> & { openModelSettings: () => void }) {
+  const call = useRpc(rpc), c = theme.colors;
+  const [preferences] = useState(() => loadBoardPreferences(host.id));
+  const [period, setPeriod] = useState(preferences.period);
+  const [collapsed, setCollapsed] = useState(preferences.collapsed);
+  const [visibleRoots, setVisibleRoots] = useState<Set<string>>(new Set());
   const [resume] = useState(() => boardReturns.get(host.id));
   const [loaded, setLoaded] = useState(false);
   const returnFocus = useRef(resume?.focus);
@@ -211,8 +236,11 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     [newTitle, setNewTitle] = useState("");
   const [expandedRun, setExpandedRun] = useState(resume?.page.expandedRun ?? "");
   const [expandedCompleted, setExpandedCompleted] = useState<Set<string>>(
-    resume?.expandedCompleted ?? new Set(),
+    resume?.expandedCompleted ?? new Set(preferences.expandedCompleted),
   );
+  useEffect(() => {
+    writeBoardPreferences(host.id, { period, collapsed, expandedCompleted: [...expandedCompleted] });
+  }, [host.id, period, collapsed, expandedCompleted]);
   const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
   const [msg, notice] = useState(""),
@@ -256,13 +284,10 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     async function load() {
       const g = ++generation.current;
       try {
-        const ps = project
-          .array()
-          .parse(await call({ op: "project.list", args: { status: archived ? "archived" : "active" } }));
+        const { projects: ps, cards: items, visible_roots } = kanban.parse(await call({
+          op: "board.kanban", args: { status: archived ? "archived" : "active", project_id: pid, period },
+        }));
         const p = ps.find((v) => v.id === pid);
-        const items = (await Promise.all((p ? [p] : ps).map(async (project) =>
-          card.array().parse(await call({ op: "task.list", args: { project_id: project.id } })),
-        ))).flat();
         const item = items.find((v) => v.id === tid);
         const readDetail = async (id: string) => detail.parse(await call({ op: "task.show", args: { id } }));
         const [d, parent] = await Promise.all([
@@ -273,6 +298,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         setLoaded(true);
         setProjects(ps);
         setCards(items);
+        setVisibleRoots(new Set(visible_roots));
         setTask(d);
         setParentDetail(parent ?? d);
         setError("");
@@ -313,7 +339,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat, archived, compact]);
+  }, [call, pid, tid, nonce, openChat, archived, compact, period]);
 
   async function act(fn: () => Promise<void | string>, success = "저장했습니다.") {
     if (lock.current) return;
@@ -336,6 +362,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     if (!tid || compact) trail.current.push({
       ...page, expandedRun, sections: { ...sections, actions: false },
       cardFocus: tid ? undefined : id,
+      focusStage: tid ? undefined : rootStage(id),
     });
     selectPage(visit(id));
   }
@@ -664,7 +691,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         const siblings = childrenByParent.get(item.parent_id) ?? [];
         siblings.push(item);
         childrenByParent.set(item.parent_id, siblings);
-      } else {
+      } else if (visibleRoots.has(item.id)) {
         lanes[item.status].push(item);
         if (item.status === "done") {
           const completed = completedByProject.get(item.project_id) ?? [];
@@ -674,7 +701,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
       }
     }
     return { lanes, childrenByParent, projectTitles, completedByProject };
-  }, [cards, projects, pid]);
+  }, [cards, projects, pid, visibleRoots]);
   const stageColor: Record<Stage, string> = {
     todo: c.foregroundMuted,
     planning: c.accent,
@@ -698,6 +725,10 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
       </View>
     );
   }
+  function rootStage(id: string) {
+    const task = cards.find((item) => item.id === id);
+    return task?.parent_id ? cards.find((item) => item.id === task.parent_id)?.status : task?.status;
+  }
   function poButton(task: Card, placement: "list" | "detail" | "related") {
     const focus = placement + ":" + task.id;
     return <PoButton task={task} colors={c} navigation={navigation}
@@ -707,7 +738,8 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         return true;
       }}
       remember={() => {
-        const state = { stage, archived, pid, page: { ...page, expandedRun, sections },
+        const state = { stage, archived, pid, page: { ...page, expandedRun, sections,
+          focusStage: placement === "list" ? rootStage(task.id) : undefined },
           trail: [...trail.current], expandedCompleted, focus };
         boardReturns.set(host.id, state);
         return () => {
@@ -764,16 +796,28 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     if (page.cardFocus === id) return () => { page.cardFocus = undefined; };
   }
   function lane(key: Stage) {
-    const group = lanes[key];
+    const group = lanes[key], closed = collapsed.includes(key);
+    const target = page.cardFocus ?? (returnFocus.current?.startsWith("list:") ? returnFocus.current.slice(5) : undefined);
+    const task = cards.find((item) => item.id === target);
+    const root = task?.parent_id ? cards.find((item) => item.id === task.parent_id) : task;
+    const reachable = root && visibleRoots.has(root.id) && !collapsed.includes(root.status) &&
+      (!compact || stage === root.status) && (root.status !== "done" || expandedCompleted.has(root.project_id));
+    const fallback = loaded && target && !reachable &&
+      key === (compact ? stage : page.focusStage ?? root?.status);
     return (
-      <View key={key} style={{ ...box, width: laneWidth, flexShrink: 0, padding: lanePadding,
+      <View key={key} style={{ ...box, width: closed ? 158 : laneWidth, flexShrink: 0, padding: lanePadding,
         borderWidth: laneBorder, gap: 8, backgroundColor: c.surface1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
-          {statusDot(key)}
-          <Text accessibilityRole="header" accessibilityLabel={stageLabel(key)}
-            style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
-          <Text accessible={false} style={{ ...metadata, ...pill, fontVariant: ["tabular-nums"] }}>{group.length}</Text>
-        </View>
+        <DetailPressable focusColor={c.accent} accessibilityRole="button"
+          accessibilityLabel={stageLabel(key) + (closed ? " 펼치기" : " 접기")}
+          accessibilityState={{ expanded: !closed }} aria-expanded={!closed}
+          restoreFocus={fallback ? () => { page.cardFocus = undefined; returnFocus.current = undefined; } : undefined}
+          onPress={() => setCollapsed((previous) => closed ? previous.filter((value) => value !== key) : [...previous, key])}
+          style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
+          <Text style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
+          <Text style={{ ...metadata, ...pill, fontVariant: ["tabular-nums"] }}>{group.length}</Text>
+          <Text style={metadata}>{closed ? "＋" : "−"}</Text>
+        </DetailPressable>
+        {!closed && <>
         {!group.length && <Text style={{ ...metadata, padding: 8 }}>카드 없음</Text>}
         {key === "done" ? Array.from(completedByProject, ([projectId, completed]) => (
           <View key={projectId} style={{ gap: 8 }}>
@@ -781,6 +825,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
             {expandedCompleted.has(projectId) && completed.map(boardCard)}
           </View>
         )) : group.map(boardCard)}
+        </>}
       </View>
     );
   }
@@ -924,12 +969,23 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         </View>
       )}
       {!tid && boardWidth > 0 && <>
+        <View accessibilityLabel="조회 기간" style={row}>
+          {(Object.keys(periods) as Period[]).map((value) => (
+            <DetailPressable key={value} focusColor={c.accent} accessibilityRole="button"
+              aria-pressed={period === value} accessibilityState={{ selected: period === value }}
+              onPress={() => setPeriod(value)}
+              style={{ ...pill, padding: 8, borderWidth: 1, borderColor: period === value ? c.accent : c.border,
+                backgroundColor: period === value ? c.accent : c.surface0 }}>
+              <Text style={{ color: period === value ? c.accentForeground : c.foreground }}>{periods[value]}</Text>
+            </DetailPressable>
+          ))}
+        </View>
         {compact && (
           <View accessibilityLabel="카드 상태" style={{ ...row, alignItems: "stretch" }}>
             {stageOrder.map((key) => {
               const selected = stage === key;
               return (
-                <Pressable key={key} accessibilityRole="button" accessibilityLabel={stageLabel(key)}
+                <DetailPressable key={key} focusColor={c.accent} accessibilityRole="button" accessibilityLabel={stageLabel(key)}
                   accessibilityState={{ selected }} aria-pressed={selected} onPress={() => {
                     if (selected) return;
                     page.x = 0;
@@ -941,7 +997,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
                   <Text style={{ color: selected ? c.accentForeground : c.foreground, fontWeight: selected ? "700" : "500" }}>
                     {stages[key] + " " + lanes[key].length}
                   </Text>
-                </Pressable>
+                </DetailPressable>
               );
             })}
           </View>
@@ -1035,6 +1091,18 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
             </>}
             {completion.error && line(completion.error)}
             {completion.completed_at && line(JSON.stringify(completion.proof, null, 2))}
+          </View>}
+          {t.cleanup_resources.length > 0 && <View style={detailCard}>
+            {heading("완료 후 정리")}
+            {t.cleanup_resources.map((item) => <View key={item.id} style={{ gap: 4 }}>
+              {line((item.kind === "session" ? "세션 · " : "워크트리 · ") +
+                ({ waiting: "대기", success: "성공", preserved: "보존", failed: "실패" }[item.state]))}
+              {line(item.resource)}
+              {item.reason && line(item.reason)}
+              {item.state === "failed" && button("정리 재시도", () => void act(async () => {
+                await call({ op: "task.cleanupRetry", args: { id: t.id, resource_id: item.id } });
+              }))}
+            </View>)}
           </View>}
           {t.can_cleanup && (cleanup?.id !== t.id
             ? button("세션·워크트리 정리", () => void act(async () => {

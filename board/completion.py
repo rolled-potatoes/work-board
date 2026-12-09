@@ -1,7 +1,7 @@
 """User decisions attached to one accepted run and its reviewed destinations."""
 import json
 
-from . import decisions, integration
+from . import auto_cleanup, decisions, integration
 from .db import BoardError, dump, now, require
 
 CONFIRM, DIRECT, PR, REVISE, HOLD = "결과 확인·완료", "직접 병합", "PR 생성", "수정 요청", "보류"
@@ -135,6 +135,7 @@ def finish(s, run, task, proof):
     s.db.execute("UPDATE completion_reviews SET completed_at=?,proof=?,error=NULL WHERE run_id=?",
                  (now(), dump(proof), run["id"]))
     s.status(task["id"], "done")
+    auto_cleanup.enqueue(s, run, task, proof)
 
 
 def resume(s, id):

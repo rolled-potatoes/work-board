@@ -85,9 +85,10 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(self.path, timeout=20, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        self.db.create_function("workboard_now", 0, lambda: now())
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version != 7:
+        if version != 8:
             with self.transaction():
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -113,7 +114,12 @@ class Store:
                     from .models import migrate_policy
                     migrate_policy(self)
                     self.db.execute("PRAGMA user_version=7")
-                elif version != 7:
+                if version in range(8):
+                    from . import activity, auto_cleanup
+                    activity.migrate(self)
+                    self.db.execute(auto_cleanup.SCHEMA)
+                    self.db.execute("PRAGMA user_version=8")
+                elif version != 8:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
 
     def __enter__(self):

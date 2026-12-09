@@ -65,7 +65,7 @@ class ModelAssignments(unittest.TestCase):
         self.s.db.execute("PRAGMA user_version=6")
         with Store(self.s.path) as upgraded:
             self.assertEqual(upgraded.run(run["id"]), old_history)
-            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone()[0], 8)
         settings = self.call("board.modelPolicy")
         self.assertEqual(settings["revision"], 4)
         self.assertEqual(settings["cells"]["C.po"], [models.ASTRA+"high"])

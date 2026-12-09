@@ -15,6 +15,8 @@ export const rpc = defineRpc({
       "project.delete",
       "project.archive",
       "project.restore",
+      "board.kanban",
+      "task.cleanupRetry",
       "task.list",
       "task.show",
       "task.create",
@@ -122,7 +124,17 @@ const decisionSummary = z.object({
   context: z.object({ review_summary: z.string().optional() }),
   id: z.string(), question: z.string(), impact: z.string(), options: z.array(z.string()), answer: z.string().nullable(),
 });
+export const kanban = z.object({
+  projects: project.array(),
+  cards: card.array(),
+  visible_roots: z.array(z.string()),
+});
+const cleanupResource = z.object({
+  id: z.string(), kind: z.enum(["session", "worktree"]), resource: z.string(),
+  state: z.enum(["waiting", "success", "preserved", "failed"]), reason: z.string().nullable(),
+});
 export const detail = card.extend({
+  cleanup_resources: cleanupResource.array().default([]),
   waiting_for_model: z.boolean().optional(),
   can_cleanup: z.boolean().optional(),
   completion: z.object({

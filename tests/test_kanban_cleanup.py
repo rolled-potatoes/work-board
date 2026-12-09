@@ -1,0 +1,154 @@
+import subprocess
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from board import auto_cleanup
+from board.api import invoke
+from board.completion import CONFIRM, DIRECT
+from board.db import BoardError, Store
+
+
+class KanbanCleanupTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.store = Store(self.root / "board.db")
+        self.addCleanup(self.store.db.close)
+        self.project = self.call("project.create", title="격리 검증")["id"]
+        self.clock = datetime(2026, 12, 9, 8, tzinfo=timezone.utc)
+
+    def call(self, name, **args):
+        return invoke(self.store, name, args, wake=False)
+
+    def card(self, title, hours=0, ms=0, **fields):
+        at = (self.clock - timedelta(hours=hours, milliseconds=ms)).isoformat(timespec="milliseconds")
+        task = self.call("task.create", project_id=self.project, title=title, instruction="실행",
+                         acceptance="검수", **fields)["id"]
+        self.store.db.execute("UPDATE tasks SET created_at=? WHERE id=?", (at, task))
+        return task
+
+    def accept(self, task, links=()):
+        run = self.call("run.start", task_id=task, mode="manual")["id"]
+        self.call("run.submit", id=run, result="결과", evidence="검증", result_links=list(links))
+        self.call("run.review", id=run, decision="accept", note="검수")
+        return run
+
+    def test_utc_bounds_children_old_running_and_no_op(self):
+        recent = self.card("24시간 안", 24, -1)
+        edge = self.card("24시간 경계", 24)
+        outside = self.card("24시간 밖", 24, 1)
+        week = self.card("168시간 경계", 168)
+        week_inside = self.card("168시간 안", 168, -1)
+        stale = self.card("168시간 밖", 168, 1)
+        current = self.card("현재")
+        future = self.card("미래", ms=-1)
+        old_running = self.card("오래된 진행", 192)
+        with patch("board.db.now", return_value="2026-12-01T08:00:00.000+00:00"):
+            self.store.status(old_running, "running")
+        parent = self.card("오래된 부모", 240)
+        child = self.card("최근 자식", 1, parent_id=parent)
+        self.card("오래된 자식", 240, parent_id=parent)
+        changed = self.card("최근 편집", 240)
+        stamp = self.clock.isoformat(timespec="milliseconds")
+        with patch("board.db.now", return_value=stamp):
+            self.call("task.edit", id=changed, title="편집한 제목")
+            day = self.call("board.kanban", period="24h")
+            self.assertEqual(set(day["visible_roots"]), {recent, edge, current, parent, changed})
+            self.assertEqual(set(self.call("board.kanban", period="7d")["visible_roots"]),
+                             {recent, edge, outside, week, week_inside, current, parent, changed})
+            self.assertTrue({old_running, stale, future} <= set(self.call("board.kanban", period="all")["visible_roots"]))
+            self.assertEqual(len(self.call("task.show", id=parent)["children"]), 2)
+            self.assertNotIn(child, day["visible_roots"])
+        self.call("task.edit", id=changed, title="편집한 제목")
+        self.call("task.show", id=changed)
+        self.assertEqual(self.store.task(changed)["changed_at"], stamp)
+        self.assertIsNone(self.store.task(stale)["changed_at"])
+
+    def git(self, repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+
+    def test_completed_direct_merge_removes_only_the_safe_registered_tree(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        self.git(repo, "init", "-b", "main")
+        self.git(repo, "config", "user.email", "fixture@example.invalid")
+        self.git(repo, "config", "user.name", "Fixture")
+        (repo / ".gitignore").write_text("ignored\n")
+        self.git(repo, "add", ".gitignore")
+        self.git(repo, "commit", "-m", "fixture")
+        for kind in ("clean", "ignored", "untracked", "dirty", "shared", "locked", "unmerged", "moved", "new-head"):
+            with self.subTest(kind=kind):
+                tree = self.root / kind
+                self.git(repo, "worktree", "add", "-b", kind, str(tree), "main")
+                task = self.card(kind)
+                run = self.accept(task, [str(tree / ".gitignore")])
+                reviewed = self.git(tree, "rev-parse", "HEAD")
+                decision = self.call("run.requestCompletion", id=run, kind="development", targets=[
+                    dict(repository=str(repo), source_branch=kind, branch="main", commit=reviewed)])
+                self.assertEqual(auto_cleanup.summary(self.store, task), [])
+                self.call("decision.answer", id=decision["id"], choice=DIRECT)
+                self.call("run.verifyCompletion", id=decision["id"])
+                self.call("run.verifyCompletion", id=decision["id"])
+                self.assertEqual(len(auto_cleanup.summary(self.store, task)), 1)
+                if kind == "locked":
+                    self.git(repo, "worktree", "lock", str(tree))
+                if kind in ("ignored", "untracked", "dirty"):
+                    (tree / {"ignored": "ignored", "untracked": "new", "dirty": ".gitignore"}[kind]).write_text("preserve")
+                if kind == "shared":
+                    self.accept(self.card("다른 카드"), [str(tree / ".gitignore")])
+                if kind == "moved":
+                    self.git(repo, "worktree", "move", str(tree), str(self.root / "relocated"))
+                    tree.mkdir()
+                    (tree / "keep").write_text("재사용")
+                if kind == "new-head":
+                    self.git(tree, "commit", "--allow-empty", "-m", "after review")
+                if kind == "unmerged":
+                    self.git(repo, "checkout", "--orphan", "scratch")
+                    self.git(repo, "commit", "--allow-empty", "-m", "different history")
+                    self.git(repo, "branch", "-f", "main", "scratch")
+                try:
+                    self.assertTrue(auto_cleanup.deliver_due(self.store))
+                    resource, = auto_cleanup.summary(self.store, task)
+                    self.assertEqual(resource["state"], "success" if kind == "clean" else "preserved")
+                    self.assertEqual(tree.exists(), kind != "clean")
+                    self.assertTrue(self.git(repo, "show-ref", "--verify", "refs/heads/" + kind))
+                    self.assertEqual(self.store.task(task)["status"], "done")
+                    self.assertEqual(self.store.run(run)["links"], [str(tree / ".gitignore")])
+                    self.assertFalse(auto_cleanup.deliver_due(self.store))
+                finally:
+                    if kind == "unmerged":
+                        self.git(repo, "branch", "-f", "main", reviewed)
+
+    def test_parent_completion_session_retry_and_shared_preservation(self):
+        parent = self.card("부모")
+        child = self.card("자식", parent_id=parent)
+        child_run = self.accept(child)
+        parent_run = self.store.active(parent)["id"]
+        self.call("run.review", id=parent_run, decision="accept", note="통합 결과")
+        url = "paseo://h/fixture/agent/child"
+        self.store.db.execute("UPDATE runs SET executor='paseo',agent_id='child',chat_url=? WHERE id=?", (url, child_run))
+        self.assertEqual(auto_cleanup.summary(self.store, child), [])
+        question = self.call("run.requestCompletion", id=parent_run, kind="result")
+        self.call("decision.answer", id=question["id"], choice=CONFIRM)
+        self.call("decision.answer", id=question["id"], choice=CONFIRM)
+        with patch("board.worker.exchange", side_effect=BoardError("응답 유실")) as exchange:
+            for _ in range(auto_cleanup.MAX_ATTEMPTS):
+                self.store.db.execute("UPDATE cleanup_resources SET next_at=0")
+                self.assertTrue(auto_cleanup.deliver_due(self.store))
+            self.assertEqual(exchange.call_count, auto_cleanup.MAX_ATTEMPTS)
+        resource, = auto_cleanup.summary(self.store, child)
+        self.assertEqual(resource["state"], "failed")
+        stamp = self.store.task(child)["changed_at"]
+        self.call("task.cleanupRetry", id=child, resource_id=resource["id"])
+        with Store(self.store.path) as reopened, patch("board.worker.exchange", return_value={"archived_at": "fixture"}) as exchange:
+            self.assertTrue(auto_cleanup.deliver_due(reopened))
+            self.assertFalse(auto_cleanup.deliver_due(reopened))
+            exchange.assert_called_once()
+        self.assertEqual(auto_cleanup.summary(self.store, child)[0]["state"], "success")
+        self.assertEqual(self.store.task(child)["changed_at"], stamp)
+        self.assertEqual(self.store.task(parent)["status"], "done")

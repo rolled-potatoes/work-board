@@ -426,6 +426,17 @@ function renderDetail() {
   for (const input of $("body-form").elements) input.disabled = frozen;
   const acts = $("task-actions");
   acts.replaceChildren();
+  if (t.cleanup_resources?.length) {
+    const panel = el("fieldset");
+    panel.append(el("legend", "완료 후 정리"));
+    for (const item of t.cleanup_resources) {
+      const state = { waiting: "대기", success: "성공", preserved: "보존", failed: "실패" }[item.state];
+      panel.append(el("p", [state, item.resource, item.reason].filter(Boolean).join(" · ")));
+      if (item.state === "failed") panel.append(action("정리 재시도", () =>
+        doAction("task.cleanupRetry", { id: t.id, resource_id: item.id }, "정리를 다시 요청했습니다.")));
+    }
+    acts.append(panel);
+  }
   if (t.can_cleanup) renderCleanup(acts, t.id);
   if (t.parent_id)
     acts.append(action("상위 카드 열기", () => openCard(t.parent_id)));
