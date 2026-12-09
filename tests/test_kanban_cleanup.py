@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from board import auto_cleanup
+from board import auto_cleanup, integration
 from board.api import invoke
 from board.completion import CONFIRM, DIRECT
 from board.db import BoardError, Store
@@ -100,7 +100,12 @@ class KanbanCleanupTest(unittest.TestCase):
                 if kind in ("ignored", "untracked", "dirty"):
                     (tree / {"ignored": "ignored", "untracked": "new", "dirty": ".gitignore"}[kind]).write_text("preserve")
                 if kind == "shared":
-                    self.accept(self.card("다른 카드"), [str(tree / ".gitignore")])
+                    other_run = self.accept(self.card("다른 카드"), [str(tree / ".gitignore")])
+                    other_decision = self.call("run.requestCompletion", id=other_run, kind="result")
+                    with patch("board.auto_cleanup.enqueue"):
+                        self.call("decision.answer", id=other_decision["id"], choice=CONFIRM)
+                    with self.assertRaisesRegex(BoardError, "다른 실행"):
+                        self.call("task.cleanup", id=task, worktrees=[str(tree)])
                 if kind == "moved":
                     self.git(repo, "worktree", "move", str(tree), str(self.root / "relocated"))
                     tree.mkdir()
@@ -123,6 +128,85 @@ class KanbanCleanupTest(unittest.TestCase):
                 finally:
                     if kind == "unmerged":
                         self.git(repo, "branch", "-f", "main", reviewed)
+
+    def test_cleanup_preserves_unsafe_git_candidates_and_retries_verification(self):
+        repo = self.root / "repo"
+        sub = self.root / "sub"
+        for path in (repo, sub):
+            path.mkdir()
+            self.git(path, "init", "-b", "main")
+            self.git(path, "config", "user.email", "fixture@example.invalid")
+            self.git(path, "config", "user.name", "Fixture")
+            (path / "file").write_text("baseline")
+            self.git(path, "add", "file")
+            self.git(path, "commit", "-m", "baseline")
+        detached, dirty, clean, broken = (self.root / name for name in ("detached", "dirty", "clean", "broken"))
+        self.git(repo, "worktree", "add", "--detach", str(detached))
+        self.git(repo, "worktree", "add", "-b", "clean", str(clean))
+        self.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(sub), "nested")
+        self.git(repo, "commit", "-am", "register submodule")
+        self.git(repo, "worktree", "add", "-b", "dirty", str(dirty))
+        self.git(dirty, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+        altered = dirty / "nested" / "file"
+        altered.write_text("preserve")
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /missing")
+        task = self.card("실제 Git 후보")
+        run = self.accept(task, [str(root / "file") for root in (repo, detached, dirty, clean, broken)])
+        targets = [dict(repository=str(repo), source_branch=branch, branch=target,
+                        commit=self.git(tree, "rev-parse", "HEAD"))
+                   for tree, branch, target in ((dirty, "dirty", "dirty"), (clean, "clean", "main"))]
+        decision = self.call("run.requestCompletion", id=run, kind="development", targets=targets)
+        self.call("decision.answer", id=decision["id"], choice=DIRECT)
+        self.call("run.verifyCompletion", id=decision["id"])
+
+        verify = integration.verify
+        def offline(proof, pr_url):
+            if proof["source_branch"] == "clean":
+                raise integration.VerificationUnavailable("fixture timeout")
+            return verify(proof, pr_url)
+
+        with patch("board.integration.verify", side_effect=offline):
+            while auto_cleanup.deliver_due(self.store):
+                pass
+        results = {Path(row["resource"]).name: row for row in self.call("task.show", id=task)["cleanup_resources"]}
+        for path, expected in ((repo, "주 저장소"), (detached, "분리된 HEAD"),
+                               (dirty, "서브모듈"), (broken, "연결 워크트리")):
+            self.assertTrue(path.exists())
+            self.assertEqual(results[path.name]["state"], "preserved")
+            self.assertIn(expected, results[path.name]["reason"])
+        self.assertEqual(altered.read_text(), "preserve")
+        self.assertEqual(results["clean"]["state"], "waiting")
+        self.assertIn("fixture timeout", results["clean"]["reason"])
+        with Store(self.store.path) as reopened:
+            reopened.db.execute("UPDATE cleanup_resources SET next_at=0")
+            self.assertTrue(auto_cleanup.deliver_due(reopened))
+            self.assertFalse(auto_cleanup.deliver_due(reopened))
+        self.assertFalse(clean.exists())
+        listing = self.git(repo, "worktree", "list", "--porcelain")
+        self.assertIn(str(detached), listing)
+        self.assertIn(str(dirty), listing)
+        self.assertNotIn(str(clean), listing)
+        self.assertTrue(self.git(repo, "show-ref", "--verify", "refs/heads/clean"))
+        self.assertTrue(self.git(repo, "show-ref", "--verify", "refs/heads/dirty"))
+
+    def test_shared_session_never_reaches_archive(self):
+        task = self.card("세션 정리")
+        run = self.accept(task)
+        url = "paseo://h/fixture/agent/session"
+        self.store.db.execute("UPDATE runs SET executor='paseo',agent_id='session',chat_url=? WHERE id=?", (url, run))
+        question = self.call("run.requestCompletion", id=run, kind="result")
+        self.call("decision.answer", id=question["id"], choice=CONFIRM)
+        other = self.card("진행 중 세션 참조")
+        plan = self.call("run.start", task_id=other, mode="plan")["id"]
+        self.store.db.execute("UPDATE runs SET agent_id='session' WHERE id=?", (plan,))
+        with patch("board.worker.exchange") as exchange:
+            self.assertTrue(auto_cleanup.deliver_due(self.store))
+            row, = auto_cleanup.summary(self.store, task)
+            self.assertEqual(row["state"], "preserved")
+            self.assertIn("공유", row["reason"])
+            self.assertEqual(self.call("task.cleanup", id=task)["archived_sessions"], 0)
+            exchange.assert_not_called()
 
     def test_parent_completion_session_retry_and_shared_preservation(self):
         parent = self.card("부모")

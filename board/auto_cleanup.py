@@ -19,11 +19,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS cleanup_resources (
 MAX_ATTEMPTS = 5
 
 
-def record(s, finish, task, kind, resource, snapshot):
+def record(s, finish, task, kind, resource, snapshot, reason=None):
     s.db.execute("""INSERT OR IGNORE INTO cleanup_resources
-                    (id,completion_run,task_id,kind,resource,snapshot,state)
-                    VALUES(?,?,?,?,?,?,'waiting')""",
-                 (uid(), finish, task, kind, resource, dump(snapshot)))
+                    (id,completion_run,task_id,kind,resource,snapshot,state,reason)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                 (uid(), finish, task, kind, resource, dump(snapshot), "preserved" if reason else "waiting", reason))
 
 
 def identity(root):
@@ -44,16 +44,22 @@ def identity(root):
 def git_resources(s, finish, run, proof):
     snap = json.loads(run["snapshot"])
     for file in cleanup.result_paths(run["links"], snap.get("cwd")):
+        root, pinned, reason = file, None, None
         try:
-            tree = cleanup.linked_tree(file)
-            if not tree:
+            root = cleanup.git_root(file)
+            if root is None:
                 continue
-            root = tree[0]
-            pinned = identity(root)
-        except (OSError, BoardError, subprocess.TimeoutExpired):
-            continue
-        record(s, finish, run["task_id"], "worktree", str(root),
-               {"identity": pinned, "proof": proof, "run_id": run["id"]})
+            if (root / ".git").is_dir():
+                reason = "Git 주 저장소입니다."
+            else:
+                pinned = identity(root)
+                if not pinned:
+                    reason = "등록된 연결 워크트리인지 확인할 수 없습니다."
+        except (OSError, BoardError, subprocess.TimeoutExpired) as error:
+            reason = "완료 시점의 Git 등록 정보를 확인할 수 없습니다. " + str(error)
+        record(s, finish, run["task_id"], "worktree", str(root), {
+            "identity": pinned, "proof": proof, "run_id": run["id"],
+        }, reason)
 
 
 def enqueue(s, run, task, proof):
@@ -190,13 +196,21 @@ def remove(s, item, snapshot):
         return "현재 HEAD와 일치하는 저장소·브랜치·반영 근거가 없습니다."
     try:
         integration.verify(proof, proof.get("pr_url"))
+    except (integration.VerificationUnavailable, KeyError, TypeError) as error:
+        raise BoardError("대상 반영 근거를 다시 조회해야 합니다. " + str(error)) from error
     except BoardError as error:
         return "대상에 현재 HEAD가 반영됐는지 재확인할 수 없습니다. " + str(error)
-    require(identity(root) == pinned, "제거 직전에 Git 등록 또는 HEAD가 바뀌었습니다.")
-    require(not (Path(pinned["admin"]) / "locked").exists(), "제거 직전에 워크트리가 잠겼습니다.")
+    if shared(s, root, snapshot["run_id"]):
+        return "제거 직전에 프로젝트 원본 또는 다른 실행의 참조를 확인했습니다."
+    if identity(root) != pinned:
+        return "제거 직전에 Git 등록 또는 HEAD가 바뀌었습니다."
+    if (Path(pinned["admin"]) / "locked").exists():
+        return "제거 직전에 워크트리가 잠겼습니다."
     # Git's own no-force check is the final guard against changes after this check.
     try:
         common = cleanup.removable(root)
+    except integration.VerificationUnavailable:
+        raise
     except BoardError as error:
         return str(error)
     removed = cleanup.git("--git-dir", common, "worktree", "remove", "--", root)
@@ -216,7 +230,7 @@ def deliver_due(s):
     with cleanup.resource_lock(s):
         # Persist the intent before the external mutation so restart can reconcile it.
         with s.transaction():
-            item = s.one("SELECT * FROM cleanup_resources WHERE id=? AND state='waiting'", item["id"])
+            item = s.one("SELECT * FROM cleanup_resources WHERE id=? AND state='waiting' AND next_at<=?", item["id"], time.time())
             if not item:
                 return True
             if item["kind"] == "worktree":
@@ -236,7 +250,7 @@ def deliver_due(s):
                 elif item["kind"] == "session":
                     reason = archive(s, item["task_id"], snapshot)
                 else:
-                    reason = remove(s, item, snapshot)
+                    reason = remove(s, item_now, snapshot)
                 if reason:
                     state = "preserved"
             except (BoardError, OSError, subprocess.TimeoutExpired) as error:

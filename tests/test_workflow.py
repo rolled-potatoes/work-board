@@ -85,7 +85,9 @@ class WorkflowTest(unittest.TestCase):
         run = self.start(card, "manual")
         self.submit(run, result_links=[str(first / "missing"), second.as_uri(), str(repo), "https://example.org"])
         self.verify(run)
-        self.confirm(run)
+        # Exercise the manual path for cards completed before automatic cleanup.
+        with patch("board.auto_cleanup.enqueue"):
+            self.confirm(run)
         other = self.task("공유 카드")
         self.submit(self.start(other, "manual"), result_links=[str(first / "proof")])
         preview = self.call("task.cleanupPreview", id=card)

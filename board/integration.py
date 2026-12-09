@@ -13,12 +13,19 @@ GITHUB = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)", re.ASCII)
 FIELDS = ("repository", "source_branch", "commit", "branch")
 
 
+class VerificationUnavailable(BoardError):
+    """The verification source could not establish whether the commit is reflected."""
+
+
 def command(*args):
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise BoardError(f"반영 근거를 조회할 수 없습니다. {error}") from error
-    require(not result.returncode, result.stderr.strip() or "검수 커밋이 대상 브랜치에 포함되지 않았습니다.")
+        raise VerificationUnavailable(f"반영 근거를 조회할 수 없습니다. {error}") from error
+    if result.returncode:
+        if "merge-base" in args and "--is-ancestor" in args and result.returncode == 1:
+            raise BoardError("검수 커밋이 대상 브랜치에 포함되지 않았습니다.")
+        raise VerificationUnavailable(result.stderr.strip() or "반영 근거를 조회할 수 없습니다.")
     return result.stdout.strip()
 
 
@@ -51,7 +58,7 @@ def github(repo, path):
     try:
         return json.loads(command("gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}"))
     except ValueError as error:
-        raise BoardError(f"GitHub 응답을 확인하지 못했습니다. {error}") from error
+        raise VerificationUnavailable(f"GitHub 응답을 확인하지 못했습니다. {error}") from error
 
 
 def verify(target, pr_url=None):

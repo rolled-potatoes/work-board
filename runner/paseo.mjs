@@ -138,7 +138,8 @@ async function exchange(paseo, q) {
           agent.current()?.backgroundWork?.count)
         throw new Error("작업 중이거나 유휴 상태를 확인할 수 없는 세션입니다.");
       await agent.refresh();
-      if (!agent.archivedAt && (agent.status !== "idle" || agent.activeTurn || agent.pendingPermissions?.length))
+      if (!agent.archivedAt && (agent.status !== "idle" || agent.activeTurn || agent.pendingPermissions?.length ||
+          agent.current()?.backgroundWork?.count))
         throw new Error("대화가 끝난 뒤 다시 시도하세요.");
     }
     reply.archived_at = agent.archivedAt || (await agent.archive()).archivedAt;

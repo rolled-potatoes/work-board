@@ -6,9 +6,10 @@ import {
   ScrollView,
   TextInput,
 } from "@getpaseo/plugin/client/ui";
+import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
 import { PoButton } from "./po-button";
-import { focusBoardControl, readBoardPreferences, writeBoardPreferences } from "./web";
-import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { focusBoardControl, readLegacyBoardPreferences } from "./web";
+import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   kanban,
   card,
@@ -73,16 +74,6 @@ const stageOrder = Object.keys(stages) as Stage[];
 const cardWidth = 340;
 const periods = { "24h": "24시간", "7d": "7일", all: "전체" } as const;
 type Period = keyof typeof periods;
-type BoardPreferences = { period: Period; collapsed: Stage[]; expandedCompleted: string[] };
-function loadBoardPreferences(hostId: string): BoardPreferences {
-  const stored = readBoardPreferences(hostId) as Partial<BoardPreferences> | null;
-  return {
-    period: stored?.period === "24h" || stored?.period === "all" ? stored.period : "7d",
-    collapsed: Array.isArray(stored?.collapsed) ? stageOrder.filter((stage) => stored.collapsed!.includes(stage)) : [],
-    expandedCompleted: Array.isArray(stored?.expandedCompleted)
-      ? stored.expandedCompleted.filter((id) => typeof id === "string") : [],
-  };
-}
 const lanePadding = 9;
 const laneBorder = 1;
 const laneWidth = cardWidth + 2 * (lanePadding + laneBorder);
@@ -99,7 +90,6 @@ type BoardReturn = {
   pid: string;
   page: Visit;
   trail: Visit[];
-  expandedCompleted: Set<string>;
   focus: string;
 };
 const boardReturns = new Map<string, BoardReturn>();
@@ -183,9 +173,24 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
 
 function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host"> & { openModelSettings: () => void }) {
   const call = useRpc(rpc), c = theme.colors;
-  const [preferences] = useState(() => loadBoardPreferences(host.id));
-  const [period, setPeriod] = useState(preferences.period);
-  const [collapsed, setCollapsed] = useState(preferences.collapsed);
+  const settings = useSettings(kanbanSettings);
+  const [legacyPreferences] = useState(() => kanbanPreferences.catch(kanbanPreferences.parse({})).parse(readLegacyBoardPreferences(host.id)));
+  const defaults = settings.status === "ready" ? legacyPreferences : kanbanPreferences.parse({});
+  const savedHosts = settings.status === "ready" ? settings.values.hosts : {};
+  const preferences = savedHosts[host.id] ?? defaults;
+  const { period, collapsed } = preferences;
+  const expandedCompleted = new Set(preferences.expandedCompleted);
+  const savingPreferences = useRef(false);
+
+  async function savePreferences(change: Partial<typeof preferences>) {
+    if (savingPreferences.current || (settings.status !== "ready" && settings.status !== "invalid")) return;
+    savingPreferences.current = true;
+    try {
+      await settings.save({ hosts: { ...savedHosts, [host.id]: { ...preferences, ...change } } }, settings.revision);
+    } finally {
+      savingPreferences.current = false;
+    }
+  }
   const [visibleRoots, setVisibleRoots] = useState<Set<string>>(new Set());
   const [resume] = useState(() => boardReturns.get(host.id));
   const [loaded, setLoaded] = useState(false);
@@ -235,12 +240,6 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
     [newProject, setNewProject] = useState(""),
     [newTitle, setNewTitle] = useState("");
   const [expandedRun, setExpandedRun] = useState(resume?.page.expandedRun ?? "");
-  const [expandedCompleted, setExpandedCompleted] = useState<Set<string>>(
-    resume?.expandedCompleted ?? new Set(preferences.expandedCompleted),
-  );
-  useEffect(() => {
-    writeBoardPreferences(host.id, { period, collapsed, expandedCompleted: [...expandedCompleted] });
-  }, [host.id, period, collapsed, expandedCompleted]);
   const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
   const [msg, notice] = useState(""),
@@ -498,13 +497,9 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
     const expanded = expandedCompleted.has(scope);
     return button(
       label + " " + count + "개 " + (expanded ? "접기" : "펼치기"),
-      () =>
-        setExpandedCompleted((prev) => {
-          const next = new Set(prev);
-          if (next.has(scope)) next.delete(scope);
-          else next.add(scope);
-          return next;
-        }),
+      () => savePreferences({ expandedCompleted: expanded
+        ? preferences.expandedCompleted.filter((id) => id !== scope)
+        : [...preferences.expandedCompleted, scope] }),
       { key: scope, expanded },
     );
   }
@@ -740,7 +735,7 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
       remember={() => {
         const state = { stage, archived, pid, page: { ...page, expandedRun, sections,
           focusStage: placement === "list" ? rootStage(task.id) : undefined },
-          trail: [...trail.current], expandedCompleted, focus };
+          trail: [...trail.current], focus };
         boardReturns.set(host.id, state);
         return () => {
           if (boardReturns.get(host.id) === state) boardReturns.delete(host.id);
@@ -811,7 +806,7 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
           accessibilityLabel={stageLabel(key) + (closed ? " 펼치기" : " 접기")}
           accessibilityState={{ expanded: !closed }} aria-expanded={!closed}
           restoreFocus={fallback ? () => { page.cardFocus = undefined; returnFocus.current = undefined; } : undefined}
-          onPress={() => setCollapsed((previous) => closed ? previous.filter((value) => value !== key) : [...previous, key])}
+          onPress={() => savePreferences({ collapsed: closed ? collapsed.filter((value) => value !== key) : [...collapsed, key] })}
           style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
           <Text style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
           <Text style={{ ...metadata, ...pill, fontVariant: ["tabular-nums"] }}>{group.length}</Text>
@@ -968,12 +963,14 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
           })}
         </View>
       )}
-      {!tid && boardWidth > 0 && <>
+      {(settings.saveError || settings.status === "error") && line("보드 설정을 저장하거나 불러오지 못했습니다. 다시 시도하세요.")}
+      {settings.status === "error" && button("보드 설정 다시 읽기", () => settings.reload())}
+      {!tid && boardWidth > 0 && settings.status !== "loading" && <>
         <View accessibilityLabel="조회 기간" style={row}>
           {(Object.keys(periods) as Period[]).map((value) => (
             <DetailPressable key={value} focusColor={c.accent} accessibilityRole="button"
               aria-pressed={period === value} accessibilityState={{ selected: period === value }}
-              onPress={() => setPeriod(value)}
+              onPress={() => savePreferences({ period: value })}
               style={{ ...pill, padding: 8, borderWidth: 1, borderColor: period === value ? c.accent : c.border,
                 backgroundColor: period === value ? c.accent : c.surface0 }}>
               <Text style={{ color: period === value ? c.accentForeground : c.foreground }}>{periods[value]}</Text>
@@ -1399,7 +1396,7 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
             ) : !error && line("카드를 불러오는 중…")}
           </View>
         </View>
-      ) : ((!tid && (!resume || loaded)) || t) ? (
+      ) : ((!tid && (!resume || (loaded && settings.status !== "loading" && boardWidth > 0))) || t) ? (
         <ReadingScroll key={tid || "kanban"} page={page} style={{ flex: 1, ...(tid ? { backgroundColor: c.surface1 } : {}) }}
           contentContainerStyle={{ gap: 12, padding: boardPadding }}>
           {body}

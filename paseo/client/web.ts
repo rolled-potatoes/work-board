@@ -39,34 +39,13 @@ export function focusBoardControl(control: View | null) {
     ?.focus({ preventScroll: true });
 }
 
-type PreferenceStorage = {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-};
-const boardPreferenceCache = new Map<string, string>();
-function boardPreferenceStorage() {
-  return Platform.OS === "web"
-    ? (globalThis as { localStorage?: PreferenceStorage }).localStorage
-    : undefined;
-}
-
-export function readBoardPreferences(hostId: string): unknown {
-  const key = "workboard:kanban:" + hostId;
+// Read the web setting written before Paseo device settings were adopted.
+export function readLegacyBoardPreferences(hostId: string): unknown {
+  if (Platform.OS !== "web") return null;
   try {
-    const storage = boardPreferenceStorage();
-    return JSON.parse((storage ? storage.getItem(key) : boardPreferenceCache.get(key)) ?? "null");
+    const storage = (globalThis as { localStorage?: { getItem(key: string): string | null } }).localStorage;
+    return JSON.parse(storage?.getItem("workboard:kanban:" + hostId) ?? "null");
   } catch {
     return null;
-  }
-}
-
-export function writeBoardPreferences(hostId: string, value: unknown) {
-  const key = "workboard:kanban:" + hostId;
-  const json = JSON.stringify(value);
-  boardPreferenceCache.set(key, json);
-  try {
-    boardPreferenceStorage()?.setItem(key, json);
-  } catch {
-    // This client may disallow durable browser storage.
   }
 }
