@@ -1,3 +1,4 @@
+import os
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -71,6 +72,84 @@ class KanbanCleanupTest(unittest.TestCase):
     def git(self, repo, *args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True,
                                        stderr=subprocess.DEVNULL).strip()
+
+    def test_completed_github_target_resolves_origin_ssh_alias_before_removal(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        ssh_config = self.root / "ssh_config"
+        ssh_config.write_text(
+            "Host work-alias other-port proxied\n"
+            "    HostName github.com\n"
+            "Host other-port\n"
+            "    Port 2222\n"
+            "Host proxied\n"
+            "    ProxyCommand false\n"
+            "Host other-host\n"
+            "    HostName git.example.invalid\n"
+        )
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=str(self.root / "git_config"), GIT_CONFIG_NOSYSTEM="1")
+        process_run = subprocess.run
+
+        def isolated_ssh(args, **kwargs):
+            if args[:2] == ["ssh", "-G"]:
+                args = [*args[:2], "-F", str(ssh_config), *args[2:]]
+            return process_run(args, **kwargs)
+
+        with patch.dict(os.environ, env, clear=True), patch("subprocess.run", side_effect=isolated_ssh):
+            self.git(repo, "init", "-b", "main")
+            self.git(repo, "config", "user.email", "fixture@example.invalid")
+            self.git(repo, "config", "user.name", "Fixture")
+            self.git(repo, "config", "url.git@work-alias:.insteadOf", "fixture:")
+            (repo / "result").write_text("검수한 파일")
+            self.git(repo, "add", "result")
+            self.git(repo, "commit", "-m", "fixture")
+            reviewed = self.git(repo, "rev-parse", "HEAD")
+            self.git(repo, "remote", "add", "origin", "fixture:team/repo.git")
+            for branch, origin, ssh_command, should_remove in (
+                ("alias", "fixture:team/repo.git", None, True),
+                ("ssh-url", "ssh://git@work-alias:22/team/repo.git", None, True),
+                ("other-repo", "git@work-alias:other/repo.git", None, False),
+                ("other-host", "git@other-host:team/repo.git", None, False),
+                ("other-port", "git@other-port:team/repo.git", None, False),
+                ("unresolved", "git@unknown-alias:team/repo.git", None, False),
+                ("proxied", "git@proxied:team/repo.git", None, False),
+                ("overridden", "git@work-alias:team/repo.git", "false", False),
+            ):
+                with self.subTest(branch=branch):
+                    self.git(repo, "remote", "set-url", "origin", origin)
+                    tree = self.root / branch
+                    self.git(repo, "worktree", "add", "-b", branch, str(tree), "main")
+                    task = self.card(branch)
+                    run = self.accept(task, [str(tree / "result")])
+                    target = dict(repository="https://github.com/team/repo", source_branch=branch,
+                                  branch="main", commit=reviewed)
+                    decision = self.call("run.requestCompletion", id=run, kind="development", targets=[target])
+                    self.call("decision.answer", id=decision["id"], choice=DIRECT)
+                    if ssh_command:
+                        self.git(repo, "config", "core.sshCommand", ssh_command)
+                    branch_ref = dict(ref="refs/heads/main", object=dict(type="commit", sha=reviewed))
+                    try:
+                        with patch("board.integration.github", return_value=branch_ref) as github:
+                            self.call("run.verifyCompletion", id=decision["id"])
+                            self.assertTrue(auto_cleanup.deliver_due(self.store))
+                            self.assertEqual(github.call_count, 2 if should_remove else 1)
+                            self.assertFalse(auto_cleanup.deliver_due(self.store))
+                    finally:
+                        if ssh_command:
+                            self.git(repo, "config", "--unset", "core.sshCommand")
+                    detail = self.call("task.show", id=task)
+                    resource, = detail["cleanup_resources"]
+                    self.assertEqual(resource["state"], "success" if should_remove else "preserved")
+                    self.assertEqual(tree.exists(), not should_remove)
+                    listing = self.git(repo, "worktree", "list", "--porcelain")
+                    self.assertEqual(f"worktree {tree}\n" in listing, not should_remove)
+                    self.assertEqual(self.git(repo, "rev-parse", f"refs/heads/{branch}"), reviewed)
+                    self.assertEqual(self.store.task(task)["status"], "done")
+                    self.assertEqual(self.store.run(run)["links"], [str(tree / "result")])
+                    if not should_remove:
+                        self.assertEqual((tree / "result").read_text(), "검수한 파일")
+                        self.assertIn("반영 근거가 없습니다", resource["reason"])
 
     def test_completed_direct_merge_removes_only_the_safe_registered_tree(self):
         repo = self.root / "repo"

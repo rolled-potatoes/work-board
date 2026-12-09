@@ -1,6 +1,7 @@
 """Durable, resource-by-resource cleanup after final completion."""
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -148,13 +149,55 @@ def shared(s, root, owner):
     return False
 
 
-def normalized_remote(value):
-    value = value.strip().removesuffix("/").removesuffix(".git")
-    if value.startswith("git@github.com:"):
-        return "https://github.com/" + value.removeprefix("git@github.com:")
-    if value.startswith("ssh://git@github.com/"):
-        return "https://github.com/" + value.removeprefix("ssh://git@github.com/")
-    return value
+SSH_REMOTE = re.compile(
+    r"(?:git@(?P<scp>[a-zA-Z0-9][a-zA-Z0-9.-]*):|"
+    r"ssh://git@(?P<host>[a-zA-Z0-9][a-zA-Z0-9.-]*)(?::(?P<port>[0-9]{1,5}))?/)"
+    r"(?P<slug>[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"
+)
+
+
+def github_ssh_remote(root, match):
+    # OpenSSH's effective settings only describe Git's destination with its standard transport.
+    if any(key in os.environ for key in ("GIT_SSH", "GIT_SSH_COMMAND")):
+        return None
+    if cleanup.git("-C", root, "config", "--get", "core.sshCommand").returncode != 1:
+        return None
+    variant = cleanup.git("-C", root, "config", "--get", "ssh.variant")
+    if variant.returncode not in (0, 1):
+        return None
+    if os.environ.get("GIT_SSH_VARIANT", variant.stdout.strip() or "auto") not in ("auto", "ssh"):
+        return None
+
+    host = match["scp"] or match["host"]
+    port = ["-p", match["port"]] if match["port"] else []
+    try:
+        config = subprocess.run(["ssh", "-G", *port, "--", f"git@{host}"], cwd=root,
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    if config.returncode:
+        return None
+    settings = dict(line.split(" ", 1) for line in config.stdout.splitlines() if " " in line)
+    if (settings.get("hostname", "").lower() != "github.com" or settings.get("port") != "22"
+            or settings.get("user") != "git"):
+        return None
+    if any(settings.get(key, "none").lower() != "none"
+           for key in ("proxycommand", "proxyjump", "hostkeyalias", "knownhostscommand")):
+        return None
+    return "https://github.com/" + match["slug"]
+
+
+def matching_remote(root, origin, repository):
+    # Keep the SSH path intact until it has passed the strict owner/repository pattern.
+    expected = repository.removesuffix("/").removesuffix(".git")
+    actual = origin.removesuffix("/")
+    if integration.GITHUB.fullmatch(expected):
+        ssh = SSH_REMOTE.fullmatch(actual)
+        if ssh:
+            actual = github_ssh_remote(root, ssh)
+            if actual is None:
+                return False
+    return actual.removesuffix(".git") == expected
 
 
 def matching_proof(root, pinned, proofs):
@@ -168,7 +211,7 @@ def matching_proof(root, pinned, proofs):
                 continue
         else:
             remote = cleanup.git("-C", root, "remote", "get-url", "origin")
-            if remote.returncode or normalized_remote(remote.stdout) != normalized_remote(repo):
+            if remote.returncode or not matching_remote(root, remote.stdout.removesuffix("\n"), repo):
                 continue
         return proof
     return None
