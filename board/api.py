@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import cards, cleanup, completion, decisions, deletion, models, workflow
+from . import cards, cleanup, completion, decisions, deletion, models, po, workflow
 from .db import BoardError, now, require
 from .integration import FIELDS as TARGET_FIELDS
 
@@ -25,7 +25,8 @@ def restore(s, id):
 
 def tasks(s, project_id):
     s.project(project_id)
-    return s.tasks(project_id)
+    summaries = po.summaries(s, project_id)
+    return [dict(task, assigned_po=summaries[task["id"]]) for task in s.tasks(project_id)]
 
 
 def runs(s, task_id):

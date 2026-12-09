@@ -6,6 +6,7 @@ import {
   ScrollView,
   TextInput,
 } from "@getpaseo/plugin/client/ui";
+import { PoButton } from "./po-button";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   card,
@@ -72,13 +73,25 @@ const laneGap = 10;
 
 const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
-type Visit = { id: string; x: number; y: number; expandedRun: string; sections?: Record<string, boolean> };
-const visit = (id: string): Visit => ({ id, x: 0, y: 0, expandedRun: "" });
+type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean> };
+const visit = (id: string): Visit => ({ id, x: 0, y: 0, contextY: 0, expandedRun: "" });
 
-function ReadingScroll({ page, horizontal, ...props }: ScrollViewProps & { page: Visit }) {
+type BoardReturn = {
+  stage: Stage;
+  archived: boolean;
+  pid: string;
+  page: Visit;
+  trail: Visit[];
+  expandedCompleted: Set<string>;
+  focus: string;
+};
+const boardReturns = new Map<string, BoardReturn>();
+
+function ReadingScroll({ page, horizontal, context = false, ...props }: ScrollViewProps & { page: Visit; context?: boolean }) {
   const scroll = useRef<NativeScrollView>(null);
   const axis = horizontal ? "x" : "y";
-  const initial = useRef(page[axis]);
+  const position = context ? "contextY" : axis;
+  const initial = useRef(page[position]);
   return (
     <ScrollView {...props} ref={scroll} horizontal={horizontal} scrollEventThrottle={16}
       onContentSizeChange={() => {
@@ -87,7 +100,7 @@ function ReadingScroll({ page, horizontal, ...props }: ScrollViewProps & { page:
           initial.current = 0;
         }
       }}
-      onScroll={({ nativeEvent }) => { page[axis] = nativeEvent.contentOffset[axis]; }}
+      onScroll={({ nativeEvent }) => { page[position] = nativeEvent.contentOffset[axis]; }}
     />
   );
 }
@@ -113,14 +126,18 @@ function activeRun(task: Detail) {
 export function Board({ theme, layout, navigation, host, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
   const call = useRpc(rpc),
     c = theme.colors;
+  const [resume] = useState(() => boardReturns.get(host.id));
+  const [loaded, setLoaded] = useState(false);
+  const returnFocus = useRef(resume?.focus);
+  useEffect(() => { boardReturns.delete(host.id); }, [host.id]);
   const [boardWidth, setBoardWidth] = useState(0);
   const [laneViewportWidth, setLaneViewportWidth] = useState(0);
   const compact = layout.compact || (boardWidth > 0 && boardWidth < 640);
   const boardPadding = compact ? 12 : 22;
-  const [stage, setStage] = useState<Stage>("todo");
-  const [archived, setArchived] = useState(false);
+  const [stage, setStage] = useState<Stage>(resume?.stage ?? "todo");
+  const [archived, setArchived] = useState(resume?.archived ?? false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
-  const [pid, setPid] = useState(""),
+  const [pid, setPid] = useState(resume?.pid ?? ""),
     [cards, setCards] = useState<Card[]>([]);
   const [t, setTask] = useState<Detail | null>(null),
     [draft, setDraft] = useState(blank);
@@ -157,9 +174,9 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
   const [newCard, setNewCard] = useState(false),
     [newProject, setNewProject] = useState(""),
     [newTitle, setNewTitle] = useState("");
-  const [expandedRun, setExpandedRun] = useState("");
+  const [expandedRun, setExpandedRun] = useState(resume?.page.expandedRun ?? "");
   const [expandedCompleted, setExpandedCompleted] = useState<Set<string>>(
-    new Set(),
+    resume?.expandedCompleted ?? new Set(),
   );
   const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
@@ -174,13 +191,13 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     lock = useRef(false),
     waiting = useRef(""),
     generation = useRef(0);
-  const [page, setPage] = useState(() => visit(""));
-  const [sections, setSections] = useState<Record<string, boolean>>({});
+  const [page, setPage] = useState(() => resume?.page ?? visit(""));
+  const [sections, setSections] = useState<Record<string, boolean>>(resume?.page.sections ?? {});
   const tid = page.id;
   const [targetLines, setTargetLines] = useState("");
   const [pullRequests, setPullRequests] = useState("");
   useEffect(() => { setTargetLines(""); setPullRequests(""); }, [tid, t?.completion?.decision?.id]);
-  const trail = useRef<Visit[]>([]);
+  const trail = useRef<Visit[]>(resume?.trail ?? []);
   const selected = useRef(""),
     editVersion = useRef(false);
   const reportError = useCallback((reason: unknown) => {
@@ -218,6 +235,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
           item?.parent_id && !compact ? readDetail(item.parent_id) : null,
         ]);
         if (!alive || g !== generation.current) return;
+        setLoaded(true);
         setProjects(ps);
         setCards(items);
         setTask(d);
@@ -545,21 +563,24 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
   const completedChildren =
     t?.children.filter((child) => child.status === "done") ?? [];
   const childButton = (ch: Card) => (
-    <DetailPressable key={ch.id} focusColor={c.accent} accessibilityRole="button"
-      accessibilityLabel={ch.title + " · " + (ch.status === "done" ? "하위 작업 인수" : stages[ch.status]) + " · " + gradeLabel(ch.grade)}
-      accessibilityState={{ selected: ch.id === tid, disabled: busy }} disabled={busy}
-      onPress={() => openCard(ch.id)}
-      style={({ pressed }) => ({
-        ...detailCard, padding: 10, gap: 5,
-        backgroundColor: pressed ? c.surface2 : c.surface0,
-        borderColor: ch.id === tid ? c.accent : c.border,
-      })}>
-      <Text numberOfLines={2} style={sectionTitle}>{ch.title}</Text>
-      <View style={row}>
-        {statusBadge(ch.status, true)}
-        <Text style={{ ...metadata, ...pill }}>{gradeLabel(ch.grade)}</Text>
-      </View>
-    </DetailPressable>
+    <View key={ch.id} style={{ gap: 4 }}>
+      <DetailPressable focusColor={c.accent} accessibilityRole="button"
+        accessibilityLabel={ch.title + " · " + (ch.status === "done" ? "하위 작업 인수" : stages[ch.status]) + " · " + gradeLabel(ch.grade)}
+        accessibilityState={{ selected: ch.id === tid, disabled: busy }} disabled={busy}
+        onPress={() => openCard(ch.id)}
+        style={({ pressed }) => ({
+          ...detailCard, padding: 10, gap: 5,
+          backgroundColor: pressed ? c.surface2 : c.surface0,
+          borderColor: ch.id === tid ? c.accent : c.border,
+        })}>
+        <Text numberOfLines={2} style={sectionTitle}>{ch.title}</Text>
+        <View style={row}>
+          {statusBadge(ch.status, true)}
+          <Text style={{ ...metadata, ...pill }}>{gradeLabel(ch.grade)}</Text>
+        </View>
+      </DetailPressable>
+      {poButton(ch, "related")}
+    </View>
   );
   const peers = t
     ? cards.filter((v) => v.project_id === t.project_id && v.id !== t.id && v.parent_id === t.parent_id)
@@ -641,11 +662,29 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
       </View>
     );
   }
+  function poButton(task: Card, placement: "list" | "detail" | "related") {
+    const focus = placement + ":" + task.id;
+    return <PoButton task={task} colors={c} navigation={navigation}
+      restoreFocus={() => {
+        if (returnFocus.current !== focus) return false;
+        returnFocus.current = undefined;
+        return true;
+      }}
+      remember={() => {
+        const state = { stage, archived, pid, page: { ...page, expandedRun, sections },
+          trail: [...trail.current], expandedCompleted, focus };
+        boardReturns.set(host.id, state);
+        return () => {
+          if (boardReturns.get(host.id) === state) boardReturns.delete(host.id);
+        };
+      }} />;
+  }
   function boardCard(task: Card) {
     const children = childrenByParent.get(task.id) ?? [];
     return (
       <View key={task.id} style={{ ...box, padding: 0, gap: 0, backgroundColor: c.surface0 }}>
-        <Pressable
+        <DetailPressable
+          focusColor={c.accent}
           accessibilityRole="button"
           accessibilityLabel={task.title}
           accessibilityHint="카드 상세 및 실행 이력 열기"
@@ -665,16 +704,20 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
             <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 인수"}</Text>
           )}
           <Text style={metadata}>카드 상세 열기 ›</Text>
-        </Pressable>
+        </DetailPressable>
+        <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(task, "list")}</View>
         {children.map((child) => (
-          <Pressable key={child.id} accessibilityRole="button" disabled={busy} onPress={() => openCard(child.id)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 11, paddingVertical: 9, gap: 4, borderTopWidth: 1, borderColor: c.border,
-              backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
-            })}>
-            <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
-            <Text style={metadata}>{(child.status === "done" ? "하위 작업 인수" : stages[child.status]) + " · " + gradeLabel(child.grade)}</Text>
-          </Pressable>
+          <View key={child.id} style={{ borderTopWidth: 1, borderColor: c.border }}>
+            <DetailPressable focusColor={c.accent} accessibilityRole="button" disabled={busy} onPress={() => openCard(child.id)}
+              style={({ pressed }) => ({
+                paddingHorizontal: 11, paddingVertical: 9, gap: 4,
+                backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
+              })}>
+              <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
+              <Text style={metadata}>{(child.status === "done" ? "하위 작업 인수" : stages[child.status]) + " · " + gradeLabel(child.grade)}</Text>
+            </DetailPressable>
+            <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(child, "list")}</View>
+          </View>
         ))}
       </View>
     );
@@ -787,10 +830,14 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
               {"본문 v" + revision + (revision === t.revision ? "" : " · 새 판본 v" + t.revision)}
             </Text>
           </View>
-          <Text accessibilityRole="header" selectable
-            style={{ color: c.foreground, fontSize: compact ? 22 : 24, lineHeight: compact ? 30 : 32, fontWeight: "700" }}>
-            {t.title}
-          </Text>
+          <View style={{ ...row, alignItems: "center", justifyContent: "space-between" }}>
+            <Text accessibilityRole="header" selectable
+              style={{ color: c.foreground, flexShrink: 1, fontSize: compact ? 22 : 24,
+                lineHeight: compact ? 30 : 32, fontWeight: "700" }}>
+              {t.title}
+            </Text>
+            {poButton(t, "detail")}
+          </View>
           <View style={{ ...row, alignItems: "center" }}>
             <Text selectable style={{ ...metadata, flexShrink: 1 }}>{"카드 ID · " + t.id}</Text>
             {button("ID 복사", () => void copyText(t.id)
@@ -1215,7 +1262,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: 10, paddingHorizontal: boardPadding, paddingVertical: 12 }}>
           <View key={entry?.parent_id ?? tid} style={{ ...panelSurface, flex: 2, minWidth: 0 }}>
             {parent && (
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
+              <ReadingScroll key={tid} page={page} context style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
                 <View style={detailCard}>
                   {heading("상위 카드")}
                   {button(parent.title, () => openCard(parent.id), { maxLines: 2 })}
@@ -1230,7 +1277,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
                 {parent.children.some((ch) => ch.status === "done") &&
                   completedToggle(parent.id, "인수된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
                 {expandedCompleted.has(parent.id) && parent.children.filter((ch) => ch.status === "done").map(childButton)}
-              </ScrollView>
+              </ReadingScroll>
             )}
           </View>
           <View style={{ ...panelSurface, flex: 3, minWidth: 0 }}>
@@ -1242,7 +1289,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
             ) : !error && line("카드를 불러오는 중…")}
           </View>
         </View>
-      ) : (!tid || t) ? (
+      ) : ((!tid && (!resume || loaded)) || t) ? (
         <ReadingScroll key={tid || "kanban"} page={page} style={{ flex: 1, ...(tid ? { backgroundColor: c.surface1 } : {}) }}
           contentContainerStyle={{ gap: 12, padding: boardPadding }}>
           {body}

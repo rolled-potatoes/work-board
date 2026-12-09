@@ -72,6 +72,12 @@ export const project = z.object({
   work_paths: z.array(z.string()),
 });
 export const grades = ["", "A", "B", "C", "D"] as const;
+export const assignedPo = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("unassigned") }),
+  z.object({ status: z.literal("pending") }),
+  z.object({ status: z.literal("recorded"), source: z.enum(["own", "parent"]),
+    chat_url: z.string(), agent_id: z.string().nullable() }),
+]);
 export const card = z.object({
   id: z.string(),
   project_id: z.string(),
@@ -90,6 +96,7 @@ export const card = z.object({
   links: z.array(z.string()),
   after: z.array(z.string()),
   owner: z.string().nullable(),
+  assigned_po: assignedPo.optional(),
 });
 const selection = z.object({ cell: z.string(), default: z.string(), selected: z.string(), selector: z.string(),
   reason: z.string(), policy_revision: z.number(), task_revision: z.number() });

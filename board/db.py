@@ -149,16 +149,27 @@ class Store:
     def task(self, id):
         row = self.one("SELECT * FROM tasks WHERE id=?", id)
         require(row, "카드를 찾을 수 없습니다.", "not_found")
+        after = [r[0] for r in self.db.execute(
+            "SELECT predecessor FROM dependencies WHERE task_id=? ORDER BY predecessor", (id,))]
+        return self._decode_task(row, after)
+
+    @staticmethod
+    def _decode_task(row, after):
         row.update(json.loads(row.pop("body")))
         row.setdefault("grade", "")
         row.setdefault("completion_kind", "")
-        row["after"] = [r[0] for r in self.db.execute(
-            "SELECT predecessor FROM dependencies WHERE task_id=? ORDER BY predecessor", (id,))]
+        row["after"] = after
         return row
 
     def tasks(self, project):
-        return [self.task(r[0]) for r in self.db.execute(
-            "SELECT id FROM tasks WHERE project_id=? ORDER BY rowid", (project,))]
+        dependencies = {}
+        for task_id, predecessor in self.db.execute(
+            """SELECT d.task_id, d.predecessor FROM dependencies d JOIN tasks t ON t.id=d.task_id
+               WHERE t.project_id=? ORDER BY d.task_id, d.predecessor""", (project,)
+        ):
+            dependencies.setdefault(task_id, []).append(predecessor)
+        return [self._decode_task(row, dependencies.get(row["id"], []))
+                for row in self.rows("SELECT * FROM tasks WHERE project_id=? ORDER BY rowid", project)]
 
     def children(self, id):
         return [self.task(r[0]) for r in self.db.execute(

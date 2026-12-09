@@ -1,10 +1,11 @@
 import { useLayoutEffect, useSyncExternalStore, useRef, useState } from "react";
 import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
-import { getPaseoClient, useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
 import { decisionDestination, isPendingQuestion, type Inbox } from "../shared/decision-inbox";
 import { Permissions } from "./permissions";
+import { openPoChat } from "./po-chat";
 
 type Decision = typeof userDecision._output;
 type Colors = PluginScreenProps["theme"]["colors"];
@@ -58,13 +59,7 @@ function Question({ item, colors, navigation, save }: {
     setOpening(true);
     setNavigationError("");
     try {
-      if (typeof navigation?.openAgent !== "function")
-        throw new Error("이 화면에서는 PO 대화 이동을 사용할 수 없습니다.");
-      const { serverId, agentId } = destination;
-      const snapshot = await getPaseoClient(serverId).agents.ref(agentId).refresh();
-      if (snapshot?.agent.id !== agentId)
-        throw new Error("질문을 올린 PO 대화를 찾을 수 없습니다.");
-      await navigation.openAgent(destination);
+      await openPoChat(destination, navigation);
     } catch (e) {
       setNavigationError("PO 대화 열기 실패 · " + String(e));
     } finally {

@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from . import completion, models
+from . import completion, models, po
 from .cards import check_revision, executable, links, text
 from .db import BoardError, dump, now, require, uid
 
@@ -134,7 +134,9 @@ def task_detail(s, id):
             allowed = False
     retry_wait = (task["owner"] == "batch" and task["status"] == "ready" and
                   any(run["state"] == "rejected" and run["batch_id"] for run in task["runs"]))
-    return dict(task, waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
+    summaries = po.summaries(s, task["project_id"])
+    task["children"] = [dict(child, assigned_po=summaries[child["id"]]) for child in task["children"]]
+    return dict(task, assigned_po=summaries[id], waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
                 completion=completion.details(s, id) if not task["parent_id"] else None)
 
 
