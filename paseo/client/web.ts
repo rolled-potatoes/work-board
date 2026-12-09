@@ -31,7 +31,10 @@ export function labelDecisionRow(indicator: View | null, description: string) {
 }
 
 export function focusBoardControl(control: View | null) {
-  if (Platform.OS !== "web") return;
+  if (Platform.OS !== "web") {
+    control?.focus();
+    return;
+  }
   (control as unknown as { focus(options: { preventScroll: boolean }): void } | null)
     ?.focus({ preventScroll: true });
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableProps, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
 import {
   copyText,
@@ -7,6 +7,7 @@ import {
   TextInput,
 } from "@getpaseo/plugin/client/ui";
 import { PoButton } from "./po-button";
+import { focusBoardControl } from "./web";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   card,
@@ -68,12 +69,15 @@ const split = (str: string) =>
     .filter(Boolean);
 type Stage = Card["status"];
 const stageOrder = Object.keys(stages) as Stage[];
-const minLaneWidth = 176;
+const cardWidth = 360;
+const lanePadding = 9;
+const laneBorder = 1;
+const laneWidth = cardWidth + 2 * (lanePadding + laneBorder);
 const laneGap = 10;
 
 const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
-type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean> };
+type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean>; cardFocus?: string };
 const visit = (id: string): Visit => ({ id, x: 0, y: 0, contextY: 0, expandedRun: "" });
 
 type BoardReturn = {
@@ -87,28 +91,60 @@ type BoardReturn = {
 };
 const boardReturns = new Map<string, BoardReturn>();
 
-function ReadingScroll({ page, horizontal, context = false, ...props }: ScrollViewProps & { page: Visit; context?: boolean }) {
+function ReadingScroll({ page, context = false, ...props }: ScrollViewProps & { page: Visit; context?: boolean }) {
   const scroll = useRef<NativeScrollView>(null);
-  const axis = horizontal ? "x" : "y";
-  const position = context ? "contextY" : axis;
+  const position = context ? "contextY" : "y";
   const initial = useRef(page[position]);
   return (
-    <ScrollView {...props} ref={scroll} horizontal={horizontal} scrollEventThrottle={16}
+    <ScrollView {...props} ref={scroll} scrollEventThrottle={16}
       onContentSizeChange={() => {
         if (initial.current && scroll.current) {
-          scroll.current.scrollTo({ [axis]: initial.current, animated: false });
+          scroll.current.scrollTo({ y: initial.current, animated: false });
           initial.current = 0;
         }
       }}
-      onScroll={({ nativeEvent }) => { page[position] = nativeEvent.contentOffset[axis]; }}
+      onScroll={({ nativeEvent }) => { page[position] = nativeEvent.contentOffset.y; }}
     />
   );
 }
 
-function DetailPressable({ focusColor, style, ...props }: PressableProps & { focusColor?: string }) {
-  const [focused, setFocused] = useState(false);
+function KanbanScroll({ page, children }: { page: Visit; children: ReactNode }) {
+  const scroll = useRef<NativeScrollView>(null);
+  const measuredPage = useRef<Visit>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [contentWidth, setContentWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!viewportWidth || !contentWidth) return;
+    page.x = Math.min(Math.max(0, page.x), Math.max(0, contentWidth - viewportWidth));
+    measuredPage.current = page;
+    scroll.current?.scrollTo({ x: page.x, animated: false });
+  }, [page, viewportWidth, contentWidth]);
   return (
-    <Pressable {...props}
+    <ScrollView ref={scroll} horizontal style={{ width: "100%" }} scrollEventThrottle={16}
+      onLayout={({ nativeEvent }) => setViewportWidth(nativeEvent.layout.width)}
+      onContentSizeChange={setContentWidth}
+      onScroll={({ nativeEvent }) => {
+        if (measuredPage.current === page) page.x = nativeEvent.contentOffset.x;
+      }}
+      contentContainerStyle={{ flexDirection: "row", alignItems: "flex-start", gap: laneGap }}>
+      {children}
+    </ScrollView>
+  );
+}
+
+function DetailPressable({ focusColor, restoreFocus, style, ...props }: PressableProps & {
+  focusColor?: string;
+  restoreFocus?: () => void;
+}) {
+  const control = useRef<View>(null);
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!restoreFocus) return;
+    focusBoardControl(control.current);
+    restoreFocus();
+  }, [restoreFocus]);
+  return (
+    <Pressable {...props} ref={control}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       style={(state) => [
@@ -131,7 +167,6 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
   const returnFocus = useRef(resume?.focus);
   useEffect(() => { boardReturns.delete(host.id); }, [host.id]);
   const [boardWidth, setBoardWidth] = useState(0);
-  const [laneViewportWidth, setLaneViewportWidth] = useState(0);
   const compact = layout.compact || (boardWidth > 0 && boardWidth < 640);
   const boardPadding = compact ? 12 : 22;
   const [stage, setStage] = useState<Stage>(resume?.stage ?? "todo");
@@ -298,7 +333,10 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
   }
   function openCard(id: string) {
     if (id === tid) return;
-    if (!tid || compact) trail.current.push({ ...page, expandedRun, sections: { ...sections, actions: false } });
+    if (!tid || compact) trail.current.push({
+      ...page, expandedRun, sections: { ...sections, actions: false },
+      cardFocus: tid ? undefined : id,
+    });
     selectPage(visit(id));
   }
   function back() {
@@ -637,8 +675,6 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
     }
     return { lanes, childrenByParent, projectTitles, completedByProject };
   }, [cards, projects, pid]);
-  const laneWidth = Math.max(minLaneWidth,
-    Math.floor((laneViewportWidth - (stageOrder.length - 1) * laneGap) / stageOrder.length));
   const stageColor: Record<Stage, string> = {
     todo: c.foregroundMuted,
     planning: c.accent,
@@ -682,12 +718,13 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
   function boardCard(task: Card) {
     const children = childrenByParent.get(task.id) ?? [];
     return (
-      <View key={task.id} style={{ ...box, padding: 0, gap: 0, backgroundColor: c.surface0 }}>
+      <View key={task.id} style={{ ...box, width: cardWidth, padding: 0, gap: 0, backgroundColor: c.surface0 }}>
         <DetailPressable
           focusColor={c.accent}
           accessibilityRole="button"
           accessibilityLabel={task.title}
           accessibilityHint="카드 상세 및 실행 이력 열기"
+          restoreFocus={restoreCardFocus(task.id)}
           disabled={busy}
           onPress={() => openCard(task.id)}
           style={({ pressed }) => ({ padding: 11, gap: 7, backgroundColor: pressed ? c.surface2 : c.surface0, borderRadius: 8 })}
@@ -709,6 +746,7 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
         {children.map((child) => (
           <View key={child.id} style={{ borderTopWidth: 1, borderColor: c.border }}>
             <DetailPressable focusColor={c.accent} accessibilityRole="button" disabled={busy} onPress={() => openCard(child.id)}
+              restoreFocus={restoreCardFocus(child.id)}
               style={({ pressed }) => ({
                 paddingHorizontal: 11, paddingVertical: 9, gap: 4,
                 backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
@@ -722,10 +760,14 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
       </View>
     );
   }
+  function restoreCardFocus(id: string) {
+    if (page.cardFocus === id) return () => { page.cardFocus = undefined; };
+  }
   function lane(key: Stage) {
     const group = lanes[key];
     return (
-      <View key={key} style={{ ...box, width: compact ? undefined : laneWidth, padding: 9, gap: 8, backgroundColor: c.surface1 }}>
+      <View key={key} style={{ ...box, width: laneWidth, flexShrink: 0, padding: lanePadding,
+        borderWidth: laneBorder, gap: 8, backgroundColor: c.surface1 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
           {statusDot(key)}
           <Text accessibilityRole="header" accessibilityLabel={stageLabel(key)}
@@ -881,14 +923,18 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
           })}
         </View>
       )}
-      {!tid && (compact ? (
-        <View style={{ gap: 10 }}>
+      {!tid && boardWidth > 0 && <>
+        {compact && (
           <View accessibilityLabel="카드 상태" style={{ ...row, alignItems: "stretch" }}>
             {stageOrder.map((key) => {
               const selected = stage === key;
               return (
                 <Pressable key={key} accessibilityRole="button" accessibilityLabel={stageLabel(key)}
-                  accessibilityState={{ selected }} aria-pressed={selected} onPress={() => setStage(key)}
+                  accessibilityState={{ selected }} aria-pressed={selected} onPress={() => {
+                    if (selected) return;
+                    page.x = 0;
+                    setStage(key);
+                  }}
                   style={{ ...pill, flexGrow: 1, flexBasis: 94, minHeight: 40, justifyContent: "center",
                     alignItems: "center", borderWidth: 1, borderColor: selected ? c.accent : c.border,
                     backgroundColor: selected ? c.accent : c.surface0 }}>
@@ -899,15 +945,11 @@ export function Board({ theme, layout, navigation, host, openModelSettings }: Pl
               );
             })}
           </View>
-          {lane(stage)}
-        </View>
-      ) : (
-        <ReadingScroll page={page} horizontal
-          onLayout={({ nativeEvent }) => setLaneViewportWidth(nativeEvent.layout.width)}
-          contentContainerStyle={{ flexDirection: "row", alignItems: "flex-start", gap: laneGap }}>
-          {stageOrder.map(lane)}
-        </ReadingScroll>
-      ))}
+        )}
+        <KanbanScroll key={compact ? stage : "wide"} page={page}>
+          {compact ? lane(stage) : stageOrder.map(lane)}
+        </KanbanScroll>
+      </>}
       {t && (
         <View style={{ gap: 12 }}>
           <View style={detailCard}>
