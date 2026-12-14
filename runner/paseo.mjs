@@ -75,6 +75,8 @@ async function exchange(paseo, q) {
         provider,
         ...(selected ? { thinkingOptionId: selected.effort } : {}),
         ...(provider.startsWith("codex/") ? { modeId: "auto-review" } : {}),
+        // Unattended Workboard sessions must not stop on Claude's default "Always Ask" mode.
+        ...(provider.startsWith("claude/") ? { modeId: "bypassPermissions" } : {}),
         ...((q.use_mcp ?? true)
           ? {
               mcpServers: {
