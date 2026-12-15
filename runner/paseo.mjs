@@ -1,5 +1,6 @@
 import { createPaseoApi } from "@getpaseo/client";
-import { readResult } from "./result.mjs";
+import { inspectResult } from "./result.mjs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { evidence, queueState, sendSelected } from "./model.mjs";
@@ -106,7 +107,7 @@ async function exchange(paseo, q) {
     !actual ||
     agent.id !== q.agent_id ||
     (expectedWorkspace && agent.workspaceId !== expectedWorkspace) ||
-    (q.op !== "decision" && !q.existing_chat && agent.metadata?.["workboard.run"] !== q.run_id)
+    (!["decision", "remind"].includes(q.op) && !q.existing_chat && agent.metadata?.["workboard.run"] !== q.run_id)
   ) {
     throw new Error("Paseo 에이전트의 실제 실행 연결이 일치하지 않습니다.");
   }
@@ -155,8 +156,22 @@ async function exchange(paseo, q) {
     Object.assign(reply, { status: finish.status, error: finish.error });
     if (finish.status === "permission")
       reply.error = "담당 대화에서 권한 요청을 확인하세요.";
-    if (finish.status === "idle")
-      reply.output = readResult(finish.lastMessage, q.mode, q.subject_id);
+    if (finish.status === "idle") {
+      const found = inspectResult(finish.lastMessage, q.mode, q.subject_id);
+      reply.output = found?.value ?? null;
+      if (found?.problem) {
+        reply.output_problem = found.problem;
+        reply.output_digest = createHash("sha256").update(finish.lastMessage).digest("hex");
+      }
+    }
+  } else if (q.op === "remind") {
+    // Correction or escalation message to an existing chat. No model change.
+    if (q.chat_url && reply.chat_url !== q.chat_url)
+      throw new Error("알림을 보낼 대화 주소가 다릅니다.");
+    if (agent.archivedAt || agent.status === "closed")
+      throw new Error("알림을 보낼 대화가 닫혀 있습니다.");
+    await agent.send(q.prompt, { messageId: q.message_id, activeTurnBehavior: "queue" });
+    reply.delivered = true;
   }
   if (q.selection) reply.model_evidence = await evidence(agent, q);
   return reply;

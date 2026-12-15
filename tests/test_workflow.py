@@ -325,6 +325,68 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.store.run(run["id"])["result"], "산출물")
         self.assertFalse(worker.pending(self.store))
 
+    def deliver_with(self, reply, phase):
+        job, = [j for j in worker.due_jobs(self.store) if j["phase"] == phase]
+        with patch.object(worker, "exchange", return_value=reply) as exchange:
+            worker.deliver(self.path, job)
+        self.store.db.execute("UPDATE jobs SET next_at=0")
+        return exchange.call_args[0][1] if exchange.call_args else None
+
+    def test_invalid_final_asks_worker_twice_then_po_and_keeps_collecting(self):
+        card = self.task("형식 확인")
+        plan = self.start(card, "plan")
+        self.store.db.execute("UPDATE runs SET agent_id='po',chat_url='paseo://h/x/agent/po' WHERE id=?", (plan["id"],))
+        with patch.dict(os.environ, WORKBOARD_EXECUTOR="/fixture"):
+            run = self.start(card, "delegate")
+        self.store.db.execute("UPDATE jobs SET phase='done' WHERE target_id=?", (plan["id"],))
+        self.deliver_with({"chat_url": "paseo://h/x/agent/w", "agent_id": "w"}, "send")
+        invalid = lambda digest: {"status": "idle", "output": None, "output_problem": "evidence는 문자열이어야 합니다.",
+                                  "output_digest": digest}
+        sent = {"delivered": True}
+        for digest in ("d1", "d2"):
+            self.deliver_with(invalid(digest), "observe")
+            request = self.deliver_with(sent, "correct")
+            self.assertEqual((request["op"], request["agent_id"]), ("remind", "w"))
+            self.assertIn("evidence는 문자열이어야", request["prompt"])
+            self.assertIn("run_submit은 호출하지 마세요", request["prompt"])
+        # The same final is not reminded again.
+        self.deliver_with(invalid("d2"), "observe")
+        job, = worker.due_jobs(self.store)
+        self.assertEqual(job["phase"], "observe")
+        self.assertIn("형식", job["error"])
+        self.deliver_with(invalid("d3"), "observe")
+        request = self.deliver_with(sent, "escalate")
+        self.assertEqual((request["agent_id"], request["chat_url"]), ("po", "paseo://h/x/agent/po"))
+        self.assertIn("paseo://h/x/agent/w", request["prompt"])
+        self.deliver_with(invalid("d4"), "observe")
+        self.assertEqual(worker.due_jobs(self.store)[0]["phase"], "observe")
+        output = {"run_id": run["id"], "result": "산출물", "evidence": "확인", "links": []}
+        self.deliver_with({"status": "idle", "output": output}, "observe")
+        self.assertEqual(self.store.run(run["id"])["state"], "review")
+
+    def test_standalone_po_dispatches_only_after_start_approval(self):
+        card = self.task("단독 기획")
+        plan = self.start(card, "plan")
+        url = "paseo://h/x/agent/po"
+        self.store.db.execute("UPDATE runs SET agent_id='po',chat_url=? WHERE id=?", (url, plan["id"]))
+        dispatch = dict(actor=plan["id"], task_id=card, mode="delegate")
+
+        def review(revision, answer):
+            decision = self.call("decision.register", request_id=f"planning-review:{card}:r{revision}", task_id=card,
+                                 run_id=plan["id"], question="착수할까요?", impact="영향",
+                                 options=["착수 승인", "수정 요청", "보류"], recommendation="착수", po_chat_url=url)
+            self.call("decision.answer", id=decision["id"], choice=answer)
+
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("run.start", **dispatch)
+        review(1, "보류")
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("run.start", **dispatch)
+        with self.assertRaisesRegex(BoardError, "담당 범위"):
+            self.call("run.start", **dict(dispatch, mode="manual"))
+        review(2, "착수 승인")
+        self.assertEqual(self.call("run.start", **dispatch)["mode"], "delegate")
+
     def test_no_paseo_manual_title_only_and_rework(self):
         self.assertIsNone(self.store.project(self.pid)["cwd"])
         card = self.call("task.create", project_id=self.pid, title="메모")
@@ -402,7 +464,7 @@ class WorkflowTest(unittest.TestCase):
             "planning/brief.md", "decisions.md", "session.md", "근거·범위·인수조건·미결정",
             "expected_revision", "grade", "task_show", "decision_register", "run_show",
             "[기획 검토]", "착수 승인·수정 요청·보류", "context.task_revision",
-            "수정 중에는 등록을 유예", "승인 후에도 저장과 검토 인계로 종료",
+            "수정 중에는 등록을 유예", "착수 승인 전에는 실행을 시작하지 마세요", "run_start(delegate 또는 batch)",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, prompt)

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readResult } from "../runner/result.mjs";
+import { inspectResult, readResult } from "../runner/result.mjs";
 
 const result = {
   run_id: "fixture-c",
@@ -35,4 +35,21 @@ test("reject ambiguous text, stale run IDs, invalid worker or reviewer output", 
     readResult(JSON.stringify(verdict), "batch", "fixture-c"),
     verdict,
   );
+});
+test("join evidence listed per acceptance condition", () => {
+  const listed = { ...result, evidence: ["AC-1 통과", "AC-2 통과"] };
+  assert.deepEqual(readResult(JSON.stringify(listed), "delegate", "fixture-c"), {
+    ...result,
+    evidence: "AC-1 통과\nAC-2 통과",
+  });
+  for (const evidence of [[], ["AC-1", ""], [1]])
+    assert.equal(readResult(JSON.stringify({ ...result, evidence }), "delegate", "fixture-c"), null);
+});
+test("report why a final for this run cannot be collected", () => {
+  const found = inspectResult(JSON.stringify({ ...result, evidence: {}, links: 4 }), "delegate", "fixture-c");
+  assert.match(found.problem, /evidence/);
+  assert.match(found.problem, /links/);
+  assert.equal(inspectResult("작업 중입니다.", "delegate", "fixture-c"), null);
+  assert.equal(inspectResult(JSON.stringify({ ...result, links: 4 }), "delegate", "other"), null);
+  assert.match(inspectResult(JSON.stringify({ run_id: "fixture-c", decision: "ok", note: "" }), "batch", "fixture-c").problem, /decision.*note/);
 });

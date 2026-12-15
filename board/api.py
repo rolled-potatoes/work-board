@@ -168,6 +168,17 @@ def assigned_actor(s, actor, name, args):
     return bound["id"] if bound else actor
 
 
+def approved_plan(s, run):
+    """A PO started without a secretary may dispatch once the user chose to start its planning review."""
+    if not run["chat_url"]:
+        return False
+    return s.one("""SELECT 1 FROM decisions WHERE request_id LIKE 'planning-review:%'
+                    AND json_extract(context,'$.task_id')=? AND po_chat_url=?
+                    AND answer_kind='choice' AND answer LIKE '착수 승인%'
+                    AND json_extract(context,'$.superseded_by') IS NULL LIMIT 1""",
+                 run["task_id"], run["chat_url"]) is not None
+
+
 def authorize(s, actor, name, args):
     """Agent MCP/CLI sessions inherit their binding. The local owner controls the machine."""
     if not actor:
@@ -190,8 +201,8 @@ def authorize(s, actor, name, args):
             return
         if name == "run.continuePlan" and args["id"] == actor:
             return
-        if (name == "run.start" and models.active_assignment(s, run) and in_scope(args["task_id"])
-                and args["mode"] in ("delegate", "batch")):
+        if (name == "run.start" and (models.active_assignment(s, run) or approved_plan(s, run))
+                and in_scope(args["task_id"]) and args["mode"] in ("delegate", "batch")):
             return
     if name in ("task.show", "task.edit", "task.depend"):
         if in_scope(args["id"]) and (name == "task.show" or run["mode"] == "plan"):
