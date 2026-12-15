@@ -25,9 +25,17 @@ ELIGIBLE_JOBS = """FROM jobs j JOIN runs t ON t.id=j.target_id
                    WHERE j.phase NOT IN ('done','blocked','mismatch') AND (p.archived_at IS NULL OR j.phase='observe' OR j.kind='reconnect')"""
 
 
+# Turns in one chat go in order. A turn queued behind a refused or mismatched turn
+# waits until run replaceModel resends that turn, and that command wakes the worker.
+STALLED = """EXISTS (SELECT 1 FROM model_messages own WHERE own.job_id=j.id) AND EXISTS (
+                 SELECT 1 FROM jobs earlier JOIN model_messages m ON m.job_id=earlier.id
+                 WHERE earlier.target_id=j.target_id AND earlier.phase IN ('blocked','mismatch')
+                 AND earlier.rowid<j.rowid)"""
+
+
 def pending(s):
     from . import auto_cleanup
-    return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " LIMIT 1") or
+    return bool(s.one("SELECT 1 " + ELIGIBLE_JOBS + " AND NOT (" + STALLED + ") LIMIT 1") or
                 s.one("SELECT 1 FROM decisions WHERE delivery='queued' LIMIT 1") or auto_cleanup.pending(s))
 
 

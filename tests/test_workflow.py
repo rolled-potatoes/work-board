@@ -364,6 +364,21 @@ class WorkflowTest(unittest.TestCase):
         self.deliver_with({"status": "idle", "output": output}, "observe")
         self.assertEqual(self.store.run(run["id"])["state"], "review")
 
+    def test_turns_behind_a_refused_turn_do_not_keep_the_worker_running(self):
+        from board import models
+        plan = self.start(self.task("막힌 대화"), "plan")
+        self.store.db.execute("UPDATE runs SET agent_id='po',chat_url='paseo://h/x/agent/po' WHERE id=?", (plan["id"],))
+        self.store.db.execute("UPDATE jobs SET phase='done'")
+        refused = models.queue_turn(self.store, plan, plan, "select:a", {"selected": "x"}, "선택")
+        models.queue_turn(self.store, plan, plan, "individualReview", {"selected": "x"}, "검수")
+        self.assertTrue(worker.pending(self.store))
+        self.store.db.execute("UPDATE jobs SET phase='blocked' WHERE id=?", (refused,))
+        self.assertEqual(worker.due_jobs(self.store), [])
+        self.assertFalse(worker.pending(self.store))
+        # run replaceModel resends the refused turn, so the queue moves again.
+        self.store.db.execute("UPDATE jobs SET phase='send' WHERE id=?", (refused,))
+        self.assertTrue(worker.pending(self.store))
+
     def test_standalone_po_dispatches_only_after_start_approval(self):
         card = self.task("단독 기획")
         plan = self.start(card, "plan")
