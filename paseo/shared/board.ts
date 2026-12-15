@@ -16,6 +16,7 @@ export const rpc = defineRpc({
       "project.archive",
       "project.restore",
       "board.kanban",
+      "board.counts",
       "task.cleanupRetry",
       "task.list",
       "task.show",
@@ -57,6 +58,15 @@ export const stages = {
   awaiting: "사용자 판단 대기",
   done: "완료",
 };
+// Agents do not work on the first four, so the sidebar shows them first.
+export const waitingStages = ["review", "awaiting", "ready", "todo"] as const;
+export const workingStages = ["planning", "running"] as const;
+export const boardCounts = z.object({
+  stages: z.object(Object.fromEntries(
+    [...waitingStages, ...workingStages].map((key) => [key, z.number().int().nonnegative()]),
+  ) as Record<(typeof waitingStages | typeof workingStages)[number], z.ZodNumber>),
+  total: z.number().int().nonnegative(),
+});
 export const pickFolder = defineRpc({
   name: "folder.pick",
   input: z.object({ kind: z.enum(["project", "work"]), path: z.string() }),

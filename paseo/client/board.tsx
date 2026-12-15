@@ -93,6 +93,24 @@ type BoardReturn = {
   focus: string;
 };
 const boardReturns = new Map<string, BoardReturn>();
+// A sidebar count press opens one stage over all projects and all time. The request is consumed once per host,
+// so reopening the screen with the same params (for example when returning from a chat) keeps the resumed view.
+const consumedFocus = new Map<string, string>();
+const closedLaneWidth = 158;
+function takeFocus(hostId: string, params: Record<string, string>) {
+  const { stage, n } = params;
+  if (!n || consumedFocus.get(hostId) === n || !(stageOrder as string[]).includes(stage) || stage === "done") return null;
+  consumedFocus.set(hostId, n);
+  return stage as Stage;
+}
+function laneOffset(key: Stage, collapsed: Stage[]) {
+  let x = 0;
+  for (const stage of stageOrder) {
+    if (stage === key) break;
+    x += (collapsed.includes(stage) ? closedLaneWidth : laneWidth) + laneGap;
+  }
+  return x;
+}
 
 function ReadingScroll({ page, context = false, ...props }: ScrollViewProps & { page: Visit; context?: boolean }) {
   const scroll = useRef<NativeScrollView>(null);
@@ -167,18 +185,22 @@ function activeRun(task: Detail) {
   return task.runs.find((r) => r.mode !== "plan" && ["queued", "working", "review"].includes(r.state));
 }
 
-export function Board({ theme, layout, navigation, host, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
-  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, openModelSettings }} />;
+export function Board({ theme, layout, navigation, host, params, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
+  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openModelSettings }} />;
 }
 
-function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host"> & { openModelSettings: () => void }) {
+function HostBoard({ theme, layout, navigation, host, params, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host" | "params"> & { openModelSettings: () => void }) {
   const call = useRpc(rpc), c = theme.colors;
   const settings = useSettings(kanbanSettings);
   const [legacyPreferences] = useState(() => kanbanPreferences.catch(kanbanPreferences.parse({})).parse(readLegacyBoardPreferences(host.id)));
   const defaults = settings.status === "ready" ? legacyPreferences : kanbanPreferences.parse({});
   const savedHosts = settings.status === "ready" ? settings.values.hosts : {};
   const preferences = savedHosts[host.id] ?? defaults;
-  const { period, collapsed } = preferences;
+  // A stage opened from the sidebar overrides period and folding for this view only; saved settings stay as they are.
+  const [startFocus] = useState(() => takeFocus(host.id, params));
+  const [focusStage, setFocusStage] = useState<Stage | null>(startFocus);
+  const period: Period = focusStage ? "all" : preferences.period;
+  const collapsed = focusStage ? preferences.collapsed.filter((value) => value !== focusStage) : preferences.collapsed;
   const expandedCompleted = new Set(preferences.expandedCompleted);
   const savingPreferences = useRef(false);
 
@@ -192,14 +214,15 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
     }
   }
   const [visibleRoots, setVisibleRoots] = useState<Set<string>>(new Set());
-  const [resume] = useState(() => boardReturns.get(host.id));
+  const [resumed] = useState(() => boardReturns.get(host.id));
+  const resume = startFocus ? undefined : resumed;
   const [loaded, setLoaded] = useState(false);
   const returnFocus = useRef(resume?.focus);
   useEffect(() => { boardReturns.delete(host.id); }, [host.id]);
   const [boardWidth, setBoardWidth] = useState(0);
   const compact = layout.compact || (boardWidth > 0 && boardWidth < 640);
   const boardPadding = compact ? 12 : 22;
-  const [stage, setStage] = useState<Stage>(resume?.stage ?? "todo");
+  const [stage, setStage] = useState<Stage>(startFocus ?? resume?.stage ?? "todo");
   const [archived, setArchived] = useState(resume?.archived ?? false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(resume?.pid ?? ""),
@@ -253,7 +276,8 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
     lock = useRef(false),
     waiting = useRef(""),
     generation = useRef(0);
-  const [page, setPage] = useState(() => resume?.page ?? visit(""));
+  const [page, setPage] = useState(() => resume?.page ?? (startFocus && !layout.compact
+    ? { ...visit(""), x: laneOffset(startFocus, preferences.collapsed.filter((value) => value !== startFocus)) } : visit("")));
   const [sections, setSections] = useState<Record<string, boolean>>(resume?.page.sections ?? {});
   const tid = page.id;
   const [targetLines, setTargetLines] = useState("");
@@ -365,6 +389,20 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
     });
     selectPage(visit(id));
   }
+  function showStage(next: Stage) {
+    setFocusStage(next);
+    setArchived(false);
+    setPid("");
+    setStage(next);
+    setProjectForm(null);
+    trail.current = [];
+    selectPage({ ...visit(""), x: compact ? 0
+      : laneOffset(next, preferences.collapsed.filter((value) => value !== next)) });
+  }
+  useEffect(() => {
+    const next = takeFocus(host.id, params);
+    if (next) showStage(next);
+  }, [params.n]);
   function back() {
     selectPage(trail.current.pop() ?? visit(""));
   }
@@ -806,7 +844,11 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
           accessibilityLabel={stageLabel(key) + (closed ? " 펼치기" : " 접기")}
           accessibilityState={{ expanded: !closed }} aria-expanded={!closed}
           restoreFocus={fallback ? () => { page.cardFocus = undefined; returnFocus.current = undefined; } : undefined}
-          onPress={() => savePreferences({ collapsed: closed ? collapsed.filter((value) => value !== key) : [...collapsed, key] })}
+          onPress={() => {
+            // The opened stage is unfolded only for this view; pressing it again returns to the saved fold.
+            if (focusStage === key && preferences.collapsed.includes(key)) return setFocusStage(null);
+            void savePreferences({ collapsed: closed ? collapsed.filter((value) => value !== key) : [...collapsed, key] });
+          }}
           style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
           <Text style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
           <Text style={{ ...metadata, ...pill, fontVariant: ["tabular-nums"] }}>{group.length}</Text>
@@ -970,7 +1012,7 @@ function HostBoard({ theme, layout, navigation, host, openModelSettings }: Pick<
           {(Object.keys(periods) as Period[]).map((value) => (
             <DetailPressable key={value} focusColor={c.accent} accessibilityRole="button"
               aria-pressed={period === value} accessibilityState={{ selected: period === value }}
-              onPress={() => savePreferences({ period: value })}
+              onPress={() => { setFocusStage(null); void savePreferences({ period: value }); }}
               style={{ ...pill, padding: 8, borderWidth: 1, borderColor: period === value ? c.accent : c.border,
                 backgroundColor: period === value ? c.accent : c.surface0 }}>
               <Text style={{ color: period === value ? c.accentForeground : c.foreground }}>{periods[value]}</Text>

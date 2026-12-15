@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { getPaseoClient } from "@getpaseo/plugin/client";
 import { createInbox, inboxIndicator, type Inbox } from "./shared/decision-inbox";
-import { rpc, userDecision } from "./shared/board";
+import { boardCounts, rpc, userDecision } from "./shared/board";
+import { createCounts, type CountsStore } from "./shared/board-counts";
 import { listPending } from "./shared/permissions";
 import type {
   PluginClientContext,
@@ -11,19 +12,10 @@ import type {
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ModelPolicy } from "./client/model-policy";
 import { Board } from "./client/board";
+import { BoardCounts } from "./client/board-counts";
 import { Decisions } from "./client/decisions";
 import { labelDecisionRow } from "./client/web";
 
-function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
-  return (
-    <SidebarRow
-      icon="Columns3"
-      label="작업 보드"
-      active={currentScreen?.screenId === "board"}
-      onPress={() => openScreen({ screenId: "board" })}
-    />
-  );
-}
 function DecisionItem({ currentScreen, openScreen, theme, inbox }: PluginSidebarItemProps & { inbox: Inbox }) {
   const [rowWidth, setRowWidth] = useState(0);
   const indicator = inboxIndicator(useSyncExternalStore(inbox.subscribe, inbox.snapshot));
@@ -79,6 +71,15 @@ export default function contribute(client: PluginClientContext) {
     }
     return inbox;
   }
+  const counters = new Map<string, CountsStore>();
+  function countsFor(hostId: string) {
+    let store = counters.get(hostId);
+    if (!store) {
+      store = createCounts(async () => boardCounts.parse(await client.rpc(rpc, { op: "board.counts", args: {} })));
+      counters.set(hostId, store);
+    }
+    return store;
+  }
   client.addSettingsScreen({ id: "models", title: "전역 모델 설정", icon: "Settings",
     Component: props => <ModelPolicy key={props.host.id} theme={props.theme} />,
   });
@@ -90,7 +91,7 @@ export default function contribute(client: PluginClientContext) {
   client.addSidebarHeaderItem({
     id: "board",
     title: "작업 보드",
-    Component: Item,
+    Component: props => <BoardCounts {...props} store={countsFor(props.host.id)} />,
   });
   client.addScreen({
     id: "decisions",

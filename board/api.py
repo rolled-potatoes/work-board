@@ -36,6 +36,18 @@ def kanban(s, period, status="active", project_id=""):
             "visible_roots": activity.visible_roots(s, ids, period)}
 
 
+COUNTED = ("todo", "planning", "ready", "running", "review", "awaiting")
+
+
+def counts(s):
+    """Open top-level cards of active projects per status, without card bodies or a period limit."""
+    found = dict(s.db.execute("""SELECT t.status, COUNT(*) FROM tasks t JOIN projects p ON p.id=t.project_id
+                                 WHERE p.archived_at IS NULL AND t.parent_id IS NULL AND t.status!='done'
+                                 GROUP BY t.status"""))
+    stages = {status: found.get(status, 0) for status in COUNTED}
+    return {"stages": stages, "total": sum(stages.values())}
+
+
 def runs(s, task_id):
     s.task(task_id)
     return s.history(task_id)
@@ -68,6 +80,7 @@ OPERATIONS = {
     "project.delete": (("id",), (), deletion.project_delete),
     "project.edit": (("id",), ("title", "cwd", "work_paths"), cards.project_edit),
     "board.kanban": (("period",), ("status", "project_id"), kanban),
+    "board.counts": ((), (), counts),
     "task.cleanupRetry": (("id", "resource_id"), (), auto_cleanup.retry),
     "task.list": (("project_id",), (), tasks),
     "task.show": (("id",), (), workflow.task_detail),
@@ -98,7 +111,7 @@ OPERATIONS = {
 }
 INTEGERS = {"expected_revision", "policy_revision", "reviewed_revision"}
 LISTS = {"candidates", "after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
-READS = {"board.kanban", "board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
+READS = {"board.kanban", "board.counts", "board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
          "decision": ["accept", "reject"], "owner": ["human", "unassigned"],
          "grade": list(cards.GRADES)}
