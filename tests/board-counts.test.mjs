@@ -61,3 +61,52 @@ test("polling is shared, repeats while subscribed, and stops after the last unsu
   await settle();
   assert.equal(reads, 3);
 });
+
+import { newRequestId, pressFold, takeRequest } from "../paseo/shared/stage-focus.ts";
+
+const isStage = (v) => ["todo", "review", "awaiting", "ready", "planning", "running"].includes(v);
+
+test("R-1: request ids do not repeat, including after the page is read again", () => {
+  const ids = new Set(Array.from({ length: 1000 }, newRequestId));
+  assert.equal(ids.size, 1000);
+  // A reload restarts the counter at 1, but the time part still differs.
+  const before = newRequestId();
+  const consumed = new Map();
+  assert.deepEqual(takeRequest(consumed, "h", { stage: "review", n: before }, isStage), { kind: "stage", stage: "review" });
+  const later = `${(Date.now() + 5).toString(36)}-1`;
+  assert.deepEqual(takeRequest(consumed, "h", { stage: "todo", n: later }, isStage), { kind: "stage", stage: "todo" });
+});
+
+test("a request is applied once per host; reopening with the same params is not a new request", () => {
+  const consumed = new Map();
+  assert.equal(takeRequest(consumed, "h", { stage: "review", n: "a" }, isStage)?.kind, "stage");
+  assert.equal(takeRequest(consumed, "h", { stage: "review", n: "a" }, isStage), null);
+  assert.equal(takeRequest(consumed, "other", { stage: "review", n: "a" }, isStage)?.kind, "stage");
+  assert.equal(takeRequest(consumed, "h", { stage: "done", n: "b" }, isStage), null);
+  assert.equal(takeRequest(consumed, "h", {}, isStage), null);
+});
+
+test("R-4: a title press is a home request, applied once, distinct from a stage request", () => {
+  const consumed = new Map();
+  assert.deepEqual(takeRequest(consumed, "h", { home: "x" }, isStage), { kind: "home" });
+  assert.equal(takeRequest(consumed, "h", { home: "x" }, isStage), null);
+});
+
+test("R-3: folding another stage keeps the opened stage's saved fold", () => {
+  assert.deepEqual(pressFold(["review", "todo"], "todo", "review"), { saved: ["review"], focus: "review" });
+  assert.deepEqual(pressFold(["review"], "todo", "review"), { saved: ["review", "todo"], focus: "review" });
+});
+
+test("pressing the opened stage returns to its saved fold, or folds it if it was saved open", () => {
+  assert.deepEqual(pressFold(["review"], "review", "review"), { saved: null, focus: null });
+  assert.deepEqual(pressFold([], "review", "review"), { saved: ["review"], focus: null });
+  assert.deepEqual(pressFold(["review"], "review", null), { saved: [], focus: null });
+});
+
+test("R-2: an older history entry reopened after a newer request is not applied again", () => {
+  const consumed = new Map();
+  assert.deepEqual(takeRequest(consumed, "h", { home: "a" }, isStage), { kind: "home" });
+  assert.equal(takeRequest(consumed, "h", { stage: "awaiting", n: "b" }, isStage)?.kind, "stage");
+  assert.equal(takeRequest(consumed, "h", { home: "a" }, isStage), null, "returning to the older title-press entry");
+  assert.equal(takeRequest(consumed, "h", { stage: "awaiting", n: "b" }, isStage), null);
+});

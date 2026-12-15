@@ -3,13 +3,13 @@ import { Pressable, Text, View } from "react-native";
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { stages, waitingStages, workingStages } from "../shared/board";
+import { newRequestId } from "../shared/stage-focus";
 import { countsStatus, type CountsStore } from "../shared/board-counts";
 
 type Stage = (typeof waitingStages)[number];
 
 // Below this width the four waiting cells wrap into two rows of two.
 const wideRowWidth = 300;
-let focusRequests = 0;
 // Web only: wrap a Korean label at its spaces instead of in the middle of a word.
 const keepWords = { wordBreak: "keep-all" } as object;
 
@@ -19,8 +19,8 @@ export function BoardCounts({ currentScreen, openScreen, theme, store }: PluginS
   const { counts, stale, loading } = countsStatus(useSyncExternalStore(store.subscribe, store.snapshot));
   const wrap = width > 0 && width < wideRowWidth;
   const totalText = counts ? String(counts.total) : loading ? "확인 중" : "–";
-  // The board opens as an unfiltered view of this stage. `n` makes a repeated press a new request.
-  const open = (stage: Stage) => openScreen({ screenId: "board", params: { stage, n: String(++focusRequests) } });
+  // The board opens as an unfiltered view of this stage. `n` is unique across reloads, so a repeated press is always a new request.
+  const open = (stage: Stage) => openScreen({ screenId: "board", params: { stage, n: newRequestId() } });
   const valueText = (stage: Stage | (typeof workingStages)[number]) =>
     counts ? String(counts.stages[stage]) : loading ? "…" : "–";
   const board = currentScreen?.screenId === "board";
@@ -30,7 +30,7 @@ export function BoardCounts({ currentScreen, openScreen, theme, store }: PluginS
         icon="Columns3"
         label="작업 보드"
         active={board}
-        onPress={() => openScreen({ screenId: "board" })}
+        onPress={() => openScreen({ screenId: "board", params: { home: newRequestId() } })}
       />
       <View role="group" accessibilityLabel="작업 보드 상태별 개수"
         style={{ paddingHorizontal: 8, paddingBottom: 6, gap: 6 }}>

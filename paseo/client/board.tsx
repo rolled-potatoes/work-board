@@ -7,6 +7,7 @@ import {
   TextInput,
 } from "@getpaseo/plugin/client/ui";
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
+import { newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
 import { PoButton } from "./po-button";
 import { focusBoardControl, readLegacyBoardPreferences } from "./web";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
@@ -91,17 +92,20 @@ type BoardReturn = {
   page: Visit;
   trail: Visit[];
   focus: string;
+  focusStage: Stage | null;
+  from: string;
 };
 const boardReturns = new Map<string, BoardReturn>();
+// Opening a count press from a board that is already open stacks a second board screen; the first stays mounted underneath
+// and is what Back shows again. It adopts the saved return state at once so it shows the same stage view and card position.
+const returnListeners = new Set<(hostId: string, state: BoardReturn) => void>();
 // A sidebar count press opens one stage over all projects and all time. The request is consumed once per host,
 // so reopening the screen with the same params (for example when returning from a chat) keeps the resumed view.
-const consumedFocus = new Map<string, string>();
+const consumedFocus = new Map<string, Set<string>>();
 const closedLaneWidth = 158;
+const isFocusStage = (value: string): value is Stage => (stageOrder as string[]).includes(value) && value !== "done";
 function takeFocus(hostId: string, params: Record<string, string>) {
-  const { stage, n } = params;
-  if (!n || consumedFocus.get(hostId) === n || !(stageOrder as string[]).includes(stage) || stage === "done") return null;
-  consumedFocus.set(hostId, n);
-  return stage as Stage;
+  return takeRequest(consumedFocus, hostId, params, isFocusStage);
 }
 function laneOffset(key: Stage, collapsed: Stage[]) {
   let x = 0;
@@ -197,8 +201,12 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const savedHosts = settings.status === "ready" ? settings.values.hosts : {};
   const preferences = savedHosts[host.id] ?? defaults;
   // A stage opened from the sidebar overrides period and folding for this view only; saved settings stay as they are.
-  const [startFocus] = useState(() => takeFocus(host.id, params));
-  const [focusStage, setFocusStage] = useState<Stage | null>(startFocus);
+  const [request] = useState(() => takeFocus(host.id, params));
+  const instance = useRef(newRequestId());
+  const startFocus = request?.kind === "stage" ? request.stage : null;
+  // Returning from a chat keeps the stage view that was open; a title press (home request) does not.
+  const [focusStage, setFocusStage] = useState<Stage | null>(() =>
+    startFocus ?? (request?.kind === "home" ? null : boardReturns.get(host.id)?.focusStage ?? null));
   const period: Period = focusStage ? "all" : preferences.period;
   const collapsed = focusStage ? preferences.collapsed.filter((value) => value !== focusStage) : preferences.collapsed;
   const expandedCompleted = new Set(preferences.expandedCompleted);
@@ -399,10 +407,36 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
     selectPage({ ...visit(""), x: compact ? 0
       : laneOffset(next, preferences.collapsed.filter((value) => value !== next)) });
   }
+  const adopt = useRef<(state: BoardReturn) => void>(() => {});
+  adopt.current = (state) => {
+    setFocusStage(state.focusStage);
+    setStage(state.stage);
+    setArchived(state.archived);
+    setPid(state.pid);
+    setExpandedRun(state.page.expandedRun);
+    trail.current = [...state.trail];
+    returnFocus.current = state.focus;
+    selectPage(state.page);
+  };
   useEffect(() => {
+    const listener = (hostId: string, state: BoardReturn) => {
+      if (hostId === host.id && state.from !== instance.current) adopt.current(state);
+    };
+    returnListeners.add(listener);
+    return () => { returnListeners.delete(listener); };
+  }, [host.id]);
+  const requestsSeen = useRef(0);
+  useEffect(() => {
+    // The first run is the request the screen opened with, already applied at mount.
+    if (requestsSeen.current++ === 0) return;
     const next = takeFocus(host.id, params);
-    if (next) showStage(next);
-  }, [params.n]);
+    if (next?.kind === "stage") showStage(next.stage);
+    else if (next?.kind === "home") {
+      setFocusStage(null);
+      trail.current = [];
+      selectPage(visit(""));
+    }
+  }, [params.n, params.home]);
   function back() {
     selectPage(trail.current.pop() ?? visit(""));
   }
@@ -773,8 +807,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       remember={() => {
         const state = { stage, archived, pid, page: { ...page, expandedRun, sections,
           focusStage: placement === "list" ? rootStage(task.id) : undefined },
-          trail: [...trail.current], focus };
+          trail: [...trail.current], focus, focusStage, from: instance.current };
         boardReturns.set(host.id, state);
+        for (const listener of returnListeners) listener(host.id, state);
         return () => {
           if (boardReturns.get(host.id) === state) boardReturns.delete(host.id);
         };
@@ -845,9 +880,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
           accessibilityState={{ expanded: !closed }} aria-expanded={!closed}
           restoreFocus={fallback ? () => { page.cardFocus = undefined; returnFocus.current = undefined; } : undefined}
           onPress={() => {
-            // The opened stage is unfolded only for this view; pressing it again returns to the saved fold.
-            if (focusStage === key && preferences.collapsed.includes(key)) return setFocusStage(null);
-            void savePreferences({ collapsed: closed ? collapsed.filter((value) => value !== key) : [...collapsed, key] });
+            const next = pressFold(preferences.collapsed, key, focusStage);
+            setFocusStage(next.focus);
+            if (next.saved) void savePreferences({ collapsed: next.saved });
           }}
           style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 3, minHeight: 28 }}>
           <Text style={{ color: c.foreground, fontWeight: "700", flex: 1 }}>{stages[key]}</Text>
