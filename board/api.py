@@ -83,7 +83,8 @@ OPERATIONS = {
     "run.show": (("id",), (), lambda s, id: s.run(id)),
     "run.list": (("task_id",), (), runs),
     "run.submit": (("id", "result", "evidence"), ("result_links",), workflow.submit),
-    "run.review": (("id", "decision", "note"), ("kind", "targets", "po_chat_url", "prior_decision"), workflow.review),
+    "run.review": (("id", "decision", "note"), ("kind", "targets", "po_chat_url", "prior_decision", "reviewed_revision"),
+                   workflow.review),
     "run.reworkChildren": (("id", "child_ids"), (), completion.rework_children),
     "run.requestCompletion": (("id", "kind"), ("targets", "target_lines", "po_chat_url", "prior_decision", "replaces"), completion.prepare),
     "run.verifyCompletion": (("id",), ("pr_urls",), completion.verify),
@@ -95,6 +96,7 @@ OPERATIONS = {
     "decision.answer": (("id",), ("choice", "answer", "reason"), decisions.answer),
     "decision.retry": (("id",), (), decisions.retry),
 }
+INTEGERS = {"expected_revision", "policy_revision", "reviewed_revision"}
 LISTS = {"candidates", "after", "links", "result_links", "work_paths", "worktrees", "options", "pr_urls", "child_ids"}
 READS = {"board.kanban", "board.modelPolicy", "project.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list", "Preview"))}
 ENUMS = {"status": ["active", "archived"], "mode": ["plan", "manual", "delegate", "batch"],
@@ -111,7 +113,7 @@ def schema(name):
                           "additionalProperties": False, "properties": {k: {"type": "string"} for k in TARGET_FIELDS}}}
         elif key in LISTS:
             props[key] = {"type": "array", "items": {"type": "string"}}
-        elif key in ("expected_revision", "policy_revision"):
+        elif key in INTEGERS:
             props[key] = {"type": "integer", "minimum": 1}
         elif key in ENUMS:
             props[key] = {"type": "string", "enum": ENUMS[key]}
@@ -131,7 +133,7 @@ def validate(name, args):
             ok = isinstance(val, list)
         elif key in LISTS:
             ok = isinstance(val, list) and all(isinstance(x, str) for x in val)
-        elif key in ("expected_revision", "policy_revision"):
+        elif key in INTEGERS:
             ok = type(val) is int and val > 0
         else:
             ok = isinstance(val, str)

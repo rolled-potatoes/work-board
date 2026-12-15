@@ -311,7 +311,8 @@ def record_submission(s, id, result, evidence, urls):
     s.db.execute("UPDATE tasks SET status='review' WHERE id=(SELECT task_id FROM runs WHERE id=?)", (id,))
 
 
-def review(s, id, decision, note, kind=None, targets=None, po_chat_url=None, prior_decision=None, *, actor=None):
+def review(s, id, decision, note, kind=None, targets=None, po_chat_url=None, prior_decision=None,
+           reviewed_revision=None, *, actor=None):
     run = s.run(id)
     planner = actor and s.run(actor)
     task = s.task(run["task_id"])
@@ -334,7 +335,7 @@ def review(s, id, decision, note, kind=None, targets=None, po_chat_url=None, pri
     s.db.execute("UPDATE jobs SET phase='done',error=NULL WHERE run_id=? AND kind='verify'", (id,))
     if decision == "accept":
         if not task["parent_id"]:
-            check_revision(task, run["snapshot"]["task"]["revision"])
+            check_reviewed_revision(s, run, task, reviewed_revision)
         s.db.execute("INSERT INTO completion_reviews(run_id) VALUES(?)", (id,))
         s.status(task["id"], "done" if task["parent_id"] else "awaiting")
         if not task["parent_id"] and (kind or task["completion_kind"] == "result"):
@@ -346,6 +347,20 @@ def review(s, id, decision, note, kind=None, targets=None, po_chat_url=None, pri
     if task["parent_id"]:
         advance(s, task["parent_id"])
     return s.run(id)
+
+
+def check_reviewed_revision(s, run, task, reviewed):
+    """Accepting a result made for an earlier card revision needs the PO to name the revision it checked."""
+    started = run["snapshot"]["task"]["revision"]
+    if reviewed is None:
+        require(task["revision"] == started,
+                f"이 결과는 카드 판본 {started}으로 실행됐고 현재 판본은 {task['revision']}입니다. "
+                f"바뀐 내용까지 대조해 검수했다면 reviewed_revision={task['revision']}을 지정하세요.", "stale_revision")
+        return
+    require(reviewed >= started, f"실행 시작 판본({started}) 이후의 판본을 지정하세요.", "invalid")
+    check_revision(task, reviewed)
+    if reviewed != started:
+        completion.record_reviewed_revision(s, run, reviewed)
 
 
 def advance(s, parent_id):

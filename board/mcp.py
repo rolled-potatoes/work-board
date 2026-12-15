@@ -37,7 +37,8 @@ DESCRIPTIONS = {
     "run.start": "Explicitly start or resume planning, manual work, individual delegation or a batch.",
     "run.show": "Read a pinned execution, conversation, results and delivery status.",
     "run.list": "Read this card's execution history.", "run.submit": "Submit the assigned result and evidence.",
-    "run.review": "Accept with verification evidence or reject with a reason, as delegator.",
+    "run.review": ("Accept with verification evidence or reject with a reason, as delegator. If the card changed after the run "
+                   "started and you reviewed the result against the current card, pass that revision as reviewed_revision."),
     "run.reworkChildren": "After a user revision decision, reopen specified children and their consumers before the next execution.",
     "run.requestCompletion": "PO: request a decision for the accepted root run ID. Set kind to development with ordered Git targets, or result. Use prior_decision for a matching existing decision.",
     "run.verifyCompletion": "PO: re-read each agreed target for this decision ID. Supply ordered PR URLs for PR creation decisions. Check completed_at and error.",

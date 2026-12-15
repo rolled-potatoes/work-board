@@ -379,6 +379,27 @@ class WorkflowTest(unittest.TestCase):
         self.store.db.execute("UPDATE jobs SET phase='send' WHERE id=?", (refused,))
         self.assertTrue(worker.pending(self.store))
 
+    def test_po_accepts_result_for_changed_card_only_when_naming_the_reviewed_revision(self):
+        from board import completion
+        card = self.task("판본 변경")
+        plan = self.start(card, "plan")
+        self.store.db.execute("UPDATE runs SET agent_id='po',chat_url='paseo://h/x/agent/po' WHERE id=?", (plan["id"],))
+        run = self.start(card, "delegate")
+        started = run["snapshot"]["task"]["revision"]
+        changed = self.call("task.edit", id=card, expected_revision=started, spec="작업 중 추가 범위")["revision"]
+        self.submit(run)
+        review = dict(actor=plan["id"], id=run["id"], decision="accept", note="현재 판본 기준 대조")
+        with self.assertRaisesRegex(BoardError, f"reviewed_revision={changed}"):
+            self.call("run.review", **review)
+        with self.assertRaisesRegex(BoardError, "카드가 변경됐습니다"):
+            self.call("run.review", **review, reviewed_revision=started)
+        accepted = self.call("run.review", **review, reviewed_revision=changed)
+        self.assertEqual(accepted["state"], "accepted")
+        self.assertEqual(self.store.task(card)["status"], "awaiting")
+        decision = self.call("run.requestCompletion", actor=plan["id"], id=run["id"], kind="result")
+        self.assertEqual(decision["context"]["task_revision"], changed)
+        self.assertEqual(completion.reviewed_revision(self.store, run), changed)
+
     def test_standalone_po_dispatches_only_after_start_approval(self):
         card = self.task("단독 기획")
         plan = self.start(card, "plan")

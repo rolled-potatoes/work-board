@@ -11,6 +11,26 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS completion_reviews (
 )"""
 
 
+# Kept outside the versioned schema so long-running sessions on the previous build keep working.
+REVISIONS = """CREATE TABLE IF NOT EXISTS reviewed_revisions (
+    run_id TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE, revision INTEGER NOT NULL
+)"""
+
+
+def reviewed_revision(s, run):
+    """The card revision the PO accepted the result against. Defaults to the revision the run started with."""
+    if s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviewed_revisions'"):
+        row = s.one("SELECT revision FROM reviewed_revisions WHERE run_id=?", run["id"])
+        if row:
+            return row["revision"]
+    return run["snapshot"]["task"]["revision"]
+
+
+def record_reviewed_revision(s, run, revision):
+    s.db.execute(REVISIONS)
+    s.db.execute("INSERT OR REPLACE INTO reviewed_revisions VALUES(?,?)", (run["id"], revision))
+
+
 def latest(s, task_id):
     return s.one("""SELECT c.* FROM completion_reviews c JOIN runs r ON r.id=c.run_id
                     WHERE r.task_id=? ORDER BY r.rowid DESC LIMIT 1""", task_id)
@@ -22,7 +42,8 @@ def current(s, run_id):
     row = latest(s, task["id"])
     require(row and row["run_id"] == run_id and not task["parent_id"] and run["state"] == "accepted",
             "검수한 전체 결과의 실행을 지정하세요.")
-    require(task["revision"] == run["snapshot"]["task"]["revision"], "검수 판본이 바뀌었습니다.")
+    require(task["revision"] == reviewed_revision(s, run),
+            f"검수한 카드 판본({reviewed_revision(s, run)}) 이후 카드가 바뀌었습니다(현재 {task['revision']}).")
     return run, task, row
 
 
