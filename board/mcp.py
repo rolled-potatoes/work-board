@@ -3,7 +3,7 @@ import json
 import sqlite3
 import sys
 
-from .api import OPERATIONS, invoke, schema
+from .api import INTEGERS, OPERATIONS, invoke, schema
 from .db import BoardError, dump
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -51,6 +51,14 @@ DESCRIPTIONS = {
 }
 
 
+def integers(args):
+    """A session keeps the tool list it read at start. Accept revision numbers it sends as digit strings."""
+    if not isinstance(args, dict):
+        return args
+    return {k: int(v) if k in INTEGERS and isinstance(v, str) and v.isascii() and v.isdigit() and v[0] != "0" else v
+            for k, v in args.items()}
+
+
 def response(request, s, actor):
     def error(code, message):
         return {"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}
@@ -77,7 +85,7 @@ def response(request, s, actor):
         if not isinstance(name, str) or name.replace("_", ".") not in OPERATIONS:
             return error(-32602, "Unknown tool")
         try:
-            value = invoke(s, name.replace("_", "."), params.get("arguments", {}), actor=actor)
+            value = invoke(s, name.replace("_", "."), integers(params.get("arguments", {})), actor=actor)
             result = {"content": [{"type": "text", "text": dump(value)}]}
         except (BoardError, OSError, sqlite3.Error) as e:
             result = {"isError": True, "content": [{"type": "text", "text": str(e)}]}

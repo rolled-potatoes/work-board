@@ -399,6 +399,9 @@ class WorkflowTest(unittest.TestCase):
         decision = self.call("run.requestCompletion", actor=plan["id"], id=run["id"], kind="result")
         self.assertEqual(decision["context"]["task_revision"], changed)
         self.assertEqual(completion.reviewed_revision(self.store, run), changed)
+        from board import mcp
+        self.assertEqual(mcp.integers({"reviewed_revision": "5", "note": "5", "expected_revision": "05"}),
+                         {"reviewed_revision": 5, "note": "5", "expected_revision": "05"})
 
     def test_standalone_po_dispatches_only_after_start_approval(self):
         card = self.task("단독 기획")
