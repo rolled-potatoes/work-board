@@ -1,9 +1,10 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { stages, waitingStages, workingStages } from "../shared/board";
 import { newRequestId } from "../shared/stage-focus";
+import { activeBoards } from "../shared/active-board";
 import { countsStatus, type CountsStore } from "../shared/board-counts";
 
 type Stage = (typeof waitingStages)[number];
@@ -13,7 +14,14 @@ const wideRowWidth = 300;
 // Web only: wrap a Korean label at its spaces instead of in the middle of a word.
 const keepWords = { wordBreak: "keep-all" } as object;
 
-export function BoardCounts({ currentScreen, openScreen, theme, store }: PluginSidebarItemProps & { store: CountsStore }) {
+export function BoardCounts({ currentScreen, openScreen, theme, store, host }: PluginSidebarItemProps & { store: CountsStore }) {
+  // Tell the boards which plugin screen is open, so only the visible one polls.
+  const { id: hostId } = host;
+  const shown = currentScreen?.screenId, shownParams = JSON.stringify(currentScreen?.params ?? {});
+  useEffect(() => {
+    activeBoards.setScreen(hostId, shown ? { screenId: shown, params: JSON.parse(shownParams) } : null);
+  }, [hostId, shown, shownParams]);
+  useEffect(() => () => activeBoards.setScreen(hostId, undefined), [hostId]);
   const c = theme.colors;
   const [width, setWidth] = useState(0);
   const { counts, stale, loading } = countsStatus(useSyncExternalStore(store.subscribe, store.snapshot));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableProps, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
 import {
   copyText,
@@ -8,6 +8,7 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
 import { newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
+import { activeBoards } from "../shared/active-board";
 import { PoButton } from "./po-button";
 import { focusBoardControl, readLegacyBoardPreferences } from "./web";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
@@ -203,6 +204,10 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   // A stage opened from the sidebar overrides period and folding for this view only; saved settings stay as they are.
   const [request] = useState(() => takeFocus(host.id, params));
   const instance = useRef(newRequestId());
+  // The host can leave earlier board screens mounted; only the visible one reads the board.
+  const [registration] = useState(() => activeBoards.mount(host.id, params));
+  useEffect(() => registration.unmount, [registration]);
+  const showing = useSyncExternalStore(activeBoards.subscribe, () => activeBoards.isActive(host.id, registration.id));
   const startFocus = request?.kind === "stage" ? request.stage : null;
   // Returning from a chat keeps the stage view that was open; a title press (home request) does not.
   const [focusStage, setFocusStage] = useState<Stage | null>(() =>
@@ -310,6 +315,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   );
 
   useEffect(() => {
+    if (!showing) return;
     let alive = true,
       timer: ReturnType<typeof setTimeout>;
     async function load() {
@@ -370,7 +376,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat, archived, compact, period]);
+  }, [call, pid, tid, nonce, openChat, archived, compact, period, showing]);
 
   async function act(fn: () => Promise<void | string>, success = "저장했습니다.") {
     if (lock.current) return;
