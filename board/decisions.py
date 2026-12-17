@@ -57,6 +57,8 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
         )
         return previous
 
+    from . import sessions
+    by_session = sessions.check_question(s, task_id, po_chat_url)
     task = s.task(task_id)
     project = s.project(task["project_id"])
     if run_id is not None:
@@ -68,12 +70,16 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
     }
     if detail is not None:
         context["detail"] = detail
+    if by_session:
+        context["main_session"] = True
     id = uid()
     s.db.execute("""INSERT INTO decisions
                     (id,request_id,context,question,impact,options,recommendation,po_chat_url,created_at)
                     VALUES (?,?,?,?,?,?,?,?,?)""",
                  (id, request_id, dump(context), question, impact, dump(options),
                   recommendation, po_chat_url, now()))
+    if by_session:
+        sessions.sync_questions(s, task_id)
     return show(s, id)
 
 
@@ -99,6 +105,8 @@ def answer(s, id, choice=None, answer=None, reason=None):
     saved = show(s, id)
     from .completion import apply_answer
     apply_answer(s, saved)
+    from .sessions import sync_questions
+    sync_questions(s, saved["context"]["task_id"])
     return saved
 
 
@@ -126,6 +134,7 @@ def request_for(decision):
         "op": "decision", "run_id": context["run_id"], "agent_id": agent_id,
         "chat_url": decision["po_chat_url"], "message_id": decision["id"],
         "prompt": ("작업 보드에 사용자 결정이 저장되었습니다. 아래 결정과 참조를 확인하고, "
-                   "이 대화에서 해당 카드의 기존 오케스트레이션을 이어가세요. "
+                   + ("이 대화에서 해당 카드 작업을 이어가세요. " if context.get("main_session")
+                      else "이 대화에서 해당 카드의 기존 오케스트레이션을 이어가세요. ") +
                    "같은 decision_id는 한 번만 반영하세요." + instructions + "\n" + dump(content)),
     }

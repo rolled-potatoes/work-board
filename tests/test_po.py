@@ -51,7 +51,7 @@ class AssignedPoTest(unittest.TestCase):
             statements = []
             s.db.set_trace_callback(statements.append)
             listed = {item["id"]: item for item in call("task.list", project_id=project)}
-            self.assertEqual(5, sum(query.lstrip().upper().startswith("SELECT") for query in statements))
+            self.assertEqual(6, sum(query.lstrip().upper().startswith("SELECT") for query in statements))
             s.db.set_trace_callback(None)
             for key, item in listed.items():
                 self.assertEqual(item["assigned_po"], call("task.show", id=key)["assigned_po"])

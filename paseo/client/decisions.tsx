@@ -13,7 +13,7 @@ const deliveryText = {
   local: "답변 저장됨",
   queued: "답변 저장됨 · 전달 대기",
   failed: "답변 저장됨 · 전달 실패",
-  delivered: "기존 PO 대화에 전달됨",
+  delivered: "질문을 올린 대화에 전달됨",
 };
 
 function Question({ item, colors, navigation, save }: {
@@ -61,7 +61,7 @@ function Question({ item, colors, navigation, save }: {
     try {
       await openPoChat(destination, navigation);
     } catch (e) {
-      setNavigationError("PO 대화 열기 실패 · " + String(e));
+      setNavigationError("대화 열기 실패 · " + String(e));
     } finally {
       setOpening(false);
     }
@@ -92,7 +92,7 @@ function Question({ item, colors, navigation, save }: {
       {label(item.recommendation, false, expanded ? undefined : 3)}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {button(expanded ? "상세 접기" : "상세 보기", () => setExpanded(!expanded), false, expanded)}
-        {destination && button(opening ? "PO 대화 확인 중…" : "질문을 올린 PO 대화 열기", () => void openChat(), opening)}
+        {destination && button(opening ? "대화 확인 중…" : item.context.main_session ? "질문을 올린 메인 세션 열기" : "질문을 올린 PO 대화 열기", () => void openChat(), opening)}
       </View>
       {!!navigationError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{navigationError}</Text>}
       {expanded && (detail || !pending || (reviewSummary && reviewSummary !== item.impact)) && <View style={{ gap: 8, backgroundColor: colors.surface1, borderRadius: 8, padding: 12 }}>

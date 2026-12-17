@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { flowDetail, flowSummary } from "./flow.ts";
 
 export const rpc = defineRpc({
   name: "board.call",
@@ -28,6 +29,9 @@ export const rpc = defineRpc({
       "task.depend",
       "task.assign",
       "task.ready",
+      "task.hold",
+      "task.resume",
+      "task.finish",
       "run.list",
       "run.show",
       "run.start",
@@ -109,6 +113,8 @@ export const card = z.object({
   after: z.array(z.string()),
   owner: z.string().nullable(),
   assigned_po: assignedPo.optional(),
+  // Present when a main session works this card instead of a PO.
+  flow: flowSummary.nullish(),
 });
 const selection = z.object({ cell: z.string(), default: z.string(), selected: z.string(), selector: z.string(),
   reason: z.string(), policy_revision: z.number(), task_revision: z.number() });
@@ -144,6 +150,9 @@ const cleanupResource = z.object({
   state: z.enum(["waiting", "success", "preserved", "failed"]), reason: z.string().nullable(),
 });
 export const detail = card.extend({
+  flow: flowDetail.nullish(),
+  // A main session works this card, its parent or a child, so legacy execution is unavailable.
+  session_family: z.boolean().default(false),
   cleanup_resources: cleanupResource.array().default([]),
   waiting_for_model: z.boolean().optional(),
   can_cleanup: z.boolean().optional(),
@@ -174,6 +183,7 @@ export const userDecision = z.object({
     review_summary: z.string().optional(),
     reason: z.string().optional(),
     detail: z.string().optional(),
+    main_session: z.boolean().optional(),
     run_id: z.string().nullable(),
   }),
   question: z.string(),

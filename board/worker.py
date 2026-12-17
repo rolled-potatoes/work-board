@@ -381,6 +381,11 @@ def deliver_decision(s, id):
         s.db.execute("UPDATE decisions SET delivery='failed',delivery_error='새 결정 요청으로 교체됨' WHERE id=?", (id,))
         return
     request = decisions.request_for(decision)
+    from .sessions import held
+    hold = decision["context"].get("main_session") and held(s, decision["context"]["task_id"])
+    if hold:
+        reason = f"({hold['reason']})" if hold["reason"] else ""
+        request["prompt"] += f"\n사용자가 보류한 카드입니다{reason}. 답변만 기록하고 사용자가 재개할 때까지 작업을 진행하지 마세요."
     owner = s.one("SELECT json_extract(snapshot,'$.executor_home') AS home FROM runs WHERE chat_url=? LIMIT 1",
                   decision["po_chat_url"])
     if owner and owner["home"]:
@@ -390,10 +395,13 @@ def deliver_decision(s, id):
         require(reply.get("chat_url") == request["chat_url"] and reply.get("delivered") is True,
                 "기존 PO 대화의 전달 확인을 받지 못했습니다.")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error=? WHERE id=?",
-                     (str(e)[:1500], id))
+        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error=? WHERE id=? AND po_chat_url=? AND delivery='queued'",
+                     (str(e)[:1500], id, request["chat_url"]))
         return
-    s.db.execute("UPDATE decisions SET delivery='delivered',delivered_at=? WHERE id=?", (now(), id))
+    # A handoff during this send readdresses the answer, which then stays queued for the new session.
+    # Finishing the card during this send cancels it.
+    s.db.execute("UPDATE decisions SET delivery='delivered',delivered_at=? WHERE id=? AND po_chat_url=? AND delivery='queued'",
+                 (now(), id, request["chat_url"]))
 
 
 def due_jobs(s):

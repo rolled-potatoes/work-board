@@ -121,6 +121,8 @@ class Store:
                     self.db.execute("PRAGMA user_version=8")
                 elif version != 8:
                     raise BoardError(f"지원하지 않는 DB 판본입니다 ({version}).")
+        from .sessions import ensure_tables
+        ensure_tables(self)
 
     def __enter__(self):
         return self
