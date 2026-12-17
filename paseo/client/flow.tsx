@@ -7,7 +7,7 @@ import { ago, flowAlerts, sessionState, type SessionState } from "../shared/flow
 
 type Colors = PluginScreenProps["theme"]["colors"];
 const stateText: Record<SessionState, string> = {
-  working: "작업 중", idle: "쉬는 중", error: "오류", ended: "끝남", unknown: "상태 확인 안 됨",
+  working: "작업 중", idle: "쉬는 중", error: "오류", ended: "보관됨", unknown: "상태 확인 안 됨",
 };
 
 /** Reads each open main session from its own host. One failed read leaves the others usable. */

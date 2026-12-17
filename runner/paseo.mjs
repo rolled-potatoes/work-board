@@ -10,8 +10,9 @@ async function exchange(paseo, q) {
   const actual = await agent.refresh();
   if (!actual || agent.id !== q.agent_id) throw new Error("Paseo에서 세션을 찾을 수 없습니다.");
   const chat_url = `paseo://h/${encodeURIComponent(agent.address.serverId)}/agent/${encodeURIComponent(agent.id)}`;
-  if (chat_url !== q.chat_url || agent.archivedAt || agent.status === "closed")
-    throw new Error("질문을 올린 대화가 닫혔거나 보관됐습니다. 대화의 주소와 상태를 확인하세요.");
+  if (chat_url !== q.chat_url) throw new Error("저장된 주소와 다른 호스트의 세션입니다.");
+  if (agent.archivedAt) throw new Error("질문을 올린 세션이 보관됐습니다. 세션을 다시 열거나 새 세션으로 교체하세요.");
+  // Paseo unloads a resting session and reports it as closed. A message opens it again.
   await agent.send(q.prompt, { messageId: q.message_id, activeTurnBehavior: "queue" });
   return { agent_id: agent.id, chat_url, delivered: true };
 }

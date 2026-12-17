@@ -14,8 +14,8 @@ test("session state separates a working, a stopped and an ended session", () => 
   assert.equal(sessionState({ status: "idle", activeTurn: {} }), "working");
   assert.equal(sessionState({ status: "idle", backgroundWork: { count: 1 } }), "working");
   assert.equal(sessionState({ status: "idle", activeTurn: null, backgroundWork: { count: 0 } }), "idle");
-  for (const agent of [{ status: "closed" }, { status: "idle", archivedAt: before(1) }])
-    assert.equal(sessionState(agent), "ended");
+  assert.equal(sessionState({ status: "closed" }), "idle");
+  for (const status of ["idle", "closed", "error"]) assert.equal(sessionState({ status, archivedAt: before(1) }), "ended");
   assert.equal(sessionState({ status: "error" }), "error");
   assert.equal(sessionState(null), "unknown");
 });
@@ -33,7 +33,7 @@ test("a session that stopped without asking is flagged after the grace period", 
 });
 
 test("ended sessions and undelivered answers are flagged while held or finished cards stay quiet", () => {
-  assert.deepEqual(flowAlerts(flow({ last_at: before(1) }), "awaiting", "ended", now), ["메인 세션이 끝났습니다"]);
+  assert.deepEqual(flowAlerts(flow({ last_at: before(1) }), "awaiting", "ended", now), ["메인 세션이 보관됐습니다"]);
   assert.deepEqual(flowAlerts(flow({ last_at: before(90) }), "running", "error", now), ["메인 세션이 오류로 멈췄습니다"]);
   assert.equal(flowAlerts(flow({ delivery_error: "닫힌 대화" }), "running", "working", now).length, 1);
   assert.deepEqual(flowAlerts(flow({ hold: { reason: "", held_at: before(1) }, last_at: before(300) }), "running", "idle", now), []);
