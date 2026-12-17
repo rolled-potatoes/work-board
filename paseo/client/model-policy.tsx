@@ -6,18 +6,13 @@ import { rpc } from "../shared/board";
 
 const policy = z.object({
   revision: z.number(),
-  cells: z.record(z.string(), z.array(z.string())),
-  conflicts: z.record(z.string(), z.array(z.array(z.string()))),
+  grades: z.record(z.string(), z.array(z.string())),
 });
 const catalogSchema = z.object({
   models: z.array(z.object({ provider: z.string(), model: z.string(), efforts: z.array(z.string()) })),
   errors: z.array(z.object({ provider: z.string(), message: z.string() })),
 });
-function label(cell: string) {
-  if (cell === "initial.po") return "첫 판정 PO";
-  const [grade, role] = cell.split(".");
-  return grade + " · " + (role === "worker" ? "작업자" : "PO");
-}
+const label = (grade: string) => grade + " 등급";
 
 export function ModelPolicy({ theme }: { theme: PluginScreenProps["theme"] }) {
   const call = useRpc(rpc);
@@ -58,7 +53,7 @@ export function ModelPolicy({ theme }: { theme: PluginScreenProps["theme"] }) {
     setBusy(true);
     setStatus("후보를 저장하고 있습니다.");
     try {
-      const value = await call({ op: "board.editModels", args: { cell, candidates: draft, expected_revision: editRevision } });
+      const value = await call({ op: "board.editModels", args: { grade: cell, candidates: draft, expected_revision: editRevision } });
       setSettings(policy.parse(value));
       setCell("");
       setStatus(label(cell) + " 후보를 저장했습니다.");
@@ -82,17 +77,16 @@ export function ModelPolicy({ theme }: { theme: PluginScreenProps["theme"] }) {
   }
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
   return <View style={{ gap: 8, padding: 12, backgroundColor: c.surface1 }}>
-    <Text accessibilityRole="header" style={{ color: c.foreground, fontWeight: "700" }}>등급별 모델과 추론 강도</Text>
-    {settings && <Text style={{ color: c.foregroundMuted }}>모든 프로젝트에 적용 · 정책 판본 {settings.revision}</Text>}
-    {Object.entries(settings?.cells ?? {}).map(([key, values]) => (
+    <Text accessibilityRole="header" style={{ color: c.foreground, fontWeight: "700" }}>등급별 추천 모델</Text>
+    {settings && <Text style={{ color: c.foregroundMuted }}>비서가 세션을 시작할 때 참고합니다. 모든 프로젝트에 적용 · 판본 {settings.revision}</Text>}
+    {Object.entries(settings?.grades ?? {}).map(([key, values]) => (
       <View key={key} style={{ backgroundColor: c.surface0, padding: 8, gap: 6 }}>
-        {button(label(key) + " · " + (values[0] ?? "전역 후보 선택 필요"), () => {
+        {button(label(key) + " · " + (values[0] ?? "후보 선택 필요"), () => {
           setCell(cell === key ? "" : key);
           setDraft(values); setProvider(""); setModelId(""); setEditRevision(settings!.revision); setStatus("");
         }, false, false, cell === key)}
         {values.length > 1 && <Text style={{ color: c.foregroundMuted }}>추가 후보 · {values.slice(1).join(", ")}</Text>}
         {cell === key && <>
-          {settings?.conflicts[key]?.map(values => <Text key={values.join(",")} style={{ color: c.foregroundMuted }}>이전 설정 · {values.join(", ")}</Text>)}
           {draft.map((value, index) => <View style={row} key={value}>
             <Text style={{ color: c.foreground }}>{index === 0 ? "기본값" : "후보"} · {value}{supportNote(value)}</Text>
             {index > 0 && button("기본값으로 지정 · " + value, () => setDraft([value, ...draft.filter(v => v !== value)]))}
@@ -107,7 +101,7 @@ export function ModelPolicy({ theme }: { theme: PluginScreenProps["theme"] }) {
           {model && model.efforts.length === 0 && <Text style={{ color: c.foregroundMuted }}>호스트가 지원 effort를 명시하지 않아 고정값을 확인할 수 없습니다.</Text>}
           <View style={row}>{model?.efforts.map(effort => {
             const value = provider + "/" + modelId + "@" + effort;
-            return button(effort, () => setDraft(cell === "initial.po" ? [value] : [...draft, value]), false, draft.includes(value));
+            return button(effort, () => setDraft([...draft, value]), false, draft.includes(value));
           })}</View>
           <View style={row}>
             {button("후보 저장", () => void save(), true, !catalog || !draft.length)}

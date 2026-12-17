@@ -29,7 +29,9 @@ export function sessionState(agent: {
   pendingPermissions?: readonly unknown[]; backgroundWork?: { count: number } | null;
 } | null | undefined): SessionState {
   if (!agent) return "unknown";
-  if (agent.archivedAt || agent.status === "closed") return "ended";
+  if (agent.archivedAt) return "ended";
+  // Paseo unloads a resting session and reports it as closed. It continues when it gets a message.
+  if (agent.status === "closed") return "idle";
   if (agent.status === "error") return "error";
   if (agent.status !== "idle" || agent.activeTurn || agent.backgroundWork?.count) return "working";
   return "idle";
@@ -39,7 +41,7 @@ export function flowAlerts(flow: Flow, status: string, state: SessionState | und
   const alerts: string[] = [];
   if (flow.delivery_error) alerts.push("답변을 세션에 전달하지 못했습니다");
   if (!flow.session || flow.hold || status === "done") return alerts;
-  if (state === "ended") alerts.push("메인 세션이 끝났습니다");
+  if (state === "ended") alerts.push("메인 세션이 보관됐습니다");
   if (state === "error") alerts.push("메인 세션이 오류로 멈췄습니다");
   if (status !== "running") return alerts;
   const quiet = flow.last_at ? now - Date.parse(flow.last_at) : 0;

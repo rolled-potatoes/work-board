@@ -6,18 +6,6 @@ from . import db
 PERIODS = {"24h": 24, "7d": 168, "all": None}
 
 
-def migrate(s):
-    columns = s.rows("PRAGMA table_info(tasks)")
-    if not columns:
-        return
-    if not any(column["name"] == "changed_at" for column in columns):
-        s.db.execute("ALTER TABLE tasks ADD COLUMN changed_at TEXT")
-    s.db.execute("""CREATE TRIGGER IF NOT EXISTS task_activity AFTER UPDATE OF body,status,revision ON tasks
-                    WHEN NEW.body IS NOT OLD.body OR NEW.status IS NOT OLD.status
-                      OR NEW.revision IS NOT OLD.revision
-                    BEGIN UPDATE tasks SET changed_at=workboard_now() WHERE id=NEW.id; END""")
-
-
 def visible_roots(s, project_ids, period):
     db.require(period in PERIODS, "조회 기간을 확인하세요.", "invalid")
     if not project_ids:

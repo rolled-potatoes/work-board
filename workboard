@@ -12,7 +12,7 @@ from board.db import BoardError, Store, dump
 def parser():
     p = argparse.ArgumentParser(prog="workboard", description="개인 프로젝트와 카드 작업 보드")
     groups = p.add_subparsers(dest="group", required=True)
-    for group in ("board", "project", "task", "run", "decision"):
+    for group in ("board", "project", "task", "decision"):
         commands = groups.add_parser(group).add_subparsers(dest="verb", required=True)
         for name, (required, optional, _) in OPERATIONS.items():
             prefix, verb = name.split(".")
@@ -22,8 +22,6 @@ def parser():
             for key in required + optional:
                 flag = key if key in required else "--" + key.replace("_", "-")
                 options = {}
-                if key == "targets":
-                    options.update(nargs="+", type=json.loads, metavar="TARGET_JSON")
                 if key in LISTS:
                     options["nargs"] = "*" if key in required or key == "work_paths" else "+"
                 if key in ENUMS:
@@ -33,10 +31,8 @@ def parser():
                 sub.add_argument(flag, **options)
     groups.add_parser("rpc", help="read one {op,args} JSON request from stdin")
     mcp = groups.add_parser("mcp", help="stdio MCP server")
-    mcp.add_argument("--as-run")
-    web = groups.add_parser("serve", help="serve the local board")
-    web.add_argument("--port", type=int, default=8765)
-    worker = groups.add_parser("worker", help="drain pending executor deliveries")
+    mcp.add_argument("--as-run", help=argparse.SUPPRESS)
+    worker = groups.add_parser("worker", help="deliver saved answers")
     worker.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     return p
 
@@ -53,10 +49,6 @@ def main():
             if a.group == "worker":
                 from board.worker import work
                 work(s, a.lock_fd)
-                return 0
-            if a.group == "serve":
-                from board.web import serve
-                serve(s, a.port)
                 return 0
             if a.group == "rpc":
                 request = json.load(sys.stdin)

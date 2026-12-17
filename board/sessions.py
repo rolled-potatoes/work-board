@@ -46,27 +46,12 @@ def used(s, task_id):
     return bool(s.one("SELECT 1 FROM task_sessions WHERE task_id=? LIMIT 1", task_id))
 
 
-# A root card and its children work one way. Legacy runs on either side move the status of
-# the other, so a main session and a run never share one family.
-FAMILY = "SELECT id FROM tasks WHERE id=:root OR parent_id=:root"
-
-
-def root(task):
-    return {"root": task["parent_id"] or task["id"]}
-
-
-def family(s, task):
-    return bool(s.db.execute(f"SELECT 1 FROM task_sessions WHERE task_id IN ({FAMILY}) LIMIT 1", root(task)).fetchone())
-
-
-def require_legacy(s, task):
-    require(not family(s, task),
-            "메인 세션이 맡은 카드이거나 상위·하위 카드에 메인 세션이 있습니다. 기존 실행 방식과 함께 쓸 수 없습니다.")
-
-
-def legacy_open(s, task):
-    return bool(s.db.execute(f"""SELECT 1 FROM runs WHERE task_id IN ({FAMILY})
-                                 AND (mode='plan' OR state IN ('queued','working','review')) LIMIT 1""", root(task)).fetchone())
+def ready(s, task):
+    """Cards this one depends on, and those its parent depends on, are finished."""
+    keys = list(task["after"])
+    if task["parent_id"]:
+        keys.extend(s.task(task["parent_id"])["after"])
+    return all(s.task(key)["status"] == "done" for key in keys)
 
 
 def address(value):
@@ -88,7 +73,6 @@ def open_session(s, task_id, chat_url):
 
 
 def attach(s, id, chat_url):
-    from .workflow import predecessors
     task = s.task(id)
     address(chat_url)
     session = current(s, id)
@@ -97,9 +81,7 @@ def attach(s, id, chat_url):
         return result(s, id)
     require(task["status"] != "done", "완료한 카드입니다.")
     require(not s.project(task["project_id"])["archived_at"], "프로젝트를 먼저 복원하세요.")
-    require(task["status"] != "awaiting" and not legacy_open(s, task),
-            "이 카드나 상위·하위 카드에 기존 실행이 있습니다. 기존 방식으로 마무리하거나 새 카드를 만드세요.")
-    require(predecessors(s, task) is not None, "선행 카드의 완료를 기다립니다.")
+    require(ready(s, task), "선행 카드의 완료를 기다립니다.")
     open_session(s, id, chat_url)
     return result(s, id)
 
@@ -167,16 +149,13 @@ def unanswered(s, task_id):
 
 
 def finish(s, id):
+    """The user closes a card, with or without a session, after looking at the result."""
     task = s.task(id)
-    children = s.children(id)
-    # A parent needs no session of its own when sessions did the work in its children.
-    require(used(s, id) or (children and family(s, task)), "메인 세션이 맡은 카드를 지정하세요.")
     if task["status"] == "done":
         return result(s, id)
     require(not held(s, id), "보류한 카드입니다. 먼저 재개하세요.")
     require(not unanswered(s, id), "답하지 않은 질문이 있습니다. 내 결정에서 먼저 답하세요.")
-    require(all(child["status"] == "done" for child in children), "하위 카드를 먼저 완료하세요.")
-    require(not s.active(id), "이 카드에 기존 실행이 있습니다. 먼저 마무리하세요.")
+    require(all(child["status"] == "done" for child in s.children(id)), "하위 카드를 먼저 완료하세요.")
     s.db.execute("UPDATE task_sessions SET ended_at=? WHERE task_id=? AND ended_at IS NULL", (now(), id))
     # The work is over, so an answer still on its way has no session to continue.
     s.db.execute("""UPDATE decisions SET delivery='local',delivery_error=NULL
@@ -196,22 +175,6 @@ def check_question(s, task_id, chat_url):
 def sync_questions(s, task_id):
     if current(s, task_id):
         s.status(task_id, "awaiting" if unanswered(s, task_id) else "running")
-
-
-def proof(s, task_id):
-    """What a finished session card, or a parent of session cards, hands to cards that depend on it."""
-    if not used(s, task_id):
-        results = []
-        for child in s.children(task_id):
-            run = None if used(s, child["id"]) else s.one(
-                "SELECT result,evidence FROM runs WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1", child["id"])
-            results.append((child["title"], run or proof(s, child["id"])))
-        return {"id": None, "result": "\n".join(f"{title} · {item['result']}" for title, item in results),
-                "evidence": "\n".join(f"{title} · {item['evidence']}" for title, item in results),
-                "links": [], "review_note": "사용자가 완료했습니다."}
-    last = latest(s, task_id) or {}
-    return {"id": last.get("id"), "result": last.get("done", ""), "evidence": last.get("evidence", ""),
-            "links": [], "review_note": "사용자가 완료했습니다."}
 
 
 def summaries(s, project_id):
@@ -236,7 +199,7 @@ def summaries(s, project_id):
     } for row in rows}
 
 
-def detail(s, task, summary):
+def flow(s, task, summary):
     if summary is None:
         return None
     return dict(summary,
@@ -246,4 +209,4 @@ def detail(s, task, summary):
 
 def result(s, id):
     task = s.task(id)
-    return dict(task, flow=detail(s, task, summaries(s, task["project_id"]).get(id)))
+    return dict(task, flow=flow(s, task, summaries(s, task["project_id"]).get(id)))

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { test } from "node:test";
 import { countsStatus, createCounts } from "../paseo/shared/board-counts.ts";
-import { boardCounts, stages, waitingStages, workingStages } from "../paseo/shared/board.ts";
+import { boardCounts, openStages, stages } from "../paseo/shared/board.ts";
 
-const counts = (n) => ({ stages: { todo: n, planning: n, ready: n, running: n, review: n, awaiting: n }, total: 6 * n });
+const counts = (n) => ({ stages: { todo: n, running: n, awaiting: n }, total: 3 * n });
 
-test("the sidebar uses the board's own stage names, waiting stages first", () => {
-  assert.deepEqual(waitingStages.map((key) => stages[key]), ["검토", "사용자 판단 대기", "실행 대기", "할 일"]);
-  assert.deepEqual(workingStages.map((key) => stages[key]), ["기획 중", "진행 중"]);
-  assert.equal(boardCounts.parse(counts(1)).total, 6);
+test("the sidebar uses the board's own stage names, what waits for the user first", () => {
+  assert.deepEqual(openStages.map((key) => stages[key]), ["내 확인 필요", "진행 중", "할 일"]);
+  assert.deepEqual(Object.values(stages), ["할 일", "진행 중", "내 확인 필요", "완료"]);
+  assert.equal(boardCounts.parse(counts(1)).total, 3);
   assert.throws(() => boardCounts.parse({ stages: {}, total: 0 }));
 });
 
