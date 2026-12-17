@@ -90,22 +90,23 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   const [asking, setAsking] = useState<"hold" | "finish" | null>(null);
   const [all, setAll] = useState(false);
   const flow = task.flow;
-  if (!flow) return null;
   const run = (op: Parameters<typeof call>[0], args: Record<string, string>, success: string) =>
     void act(async () => { await call(op, args); setReason(""); setAsking(null); }, success);
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
-  const reports = all ? flow.reports : flow.reports.slice(0, 3);
-  const earlier = flow.sessions.filter((item) => item.ended_at);
+  const reports = all ? flow?.reports ?? [] : flow?.reports.slice(0, 3) ?? [];
+  const earlier = flow?.sessions.filter((item) => item.ended_at) ?? [];
+  const waitingChildren = task.children.filter((child) => child.status !== "done").length;
   return <>
     <View style={section}>
       {heading("진행 상황")}
       {task.status === "done" && earlier[0] && line("사용자가 " + time(earlier[0].ended_at!) + "에 완료했습니다.")}
-      {flow.session && line("메인 세션 · " + stateText[state ?? "unknown"] + " · " + time(flow.session.started_at) + " 시작")}
+      {!flow && task.status !== "done" && line("아직 맡은 세션이 없습니다. 비서에게 맡기거나 세션에서 이 카드를 맡으세요. 직접 끝낸 일이면 완료할 수 있습니다.")}
+      {flow?.session && line("메인 세션 · " + stateText[state ?? "unknown"] + " · " + time(flow.session.started_at) + " 시작")}
       <Alerts task={task} state={state} colors={colors} />
-      {flow.delivery_error && line(flow.delivery_error + "\n내 결정에서 다시 전달하거나 새 세션으로 교체하세요. 답변은 보존되어 있습니다.")}
+      {flow?.delivery_error && line(flow.delivery_error + "\n내 결정에서 다시 전달하거나 새 세션으로 교체하세요. 답변은 보존되어 있습니다.")}
       {task.status === "awaiting" && line("내 결정에서 세션의 질문에 답하세요.", true)}
-      {flow.hold && line("보류 · " + time(flow.hold.held_at) + (flow.hold.reason ? " · " + flow.hold.reason : ""), true)}
-      {task.status !== "done" && (flow.hold
+      {flow?.hold && line("보류 · " + time(flow.hold.held_at) + (flow.hold.reason ? " · " + flow.hold.reason : ""), true)}
+      {task.status !== "done" && (flow?.hold
         ? <View style={row}>{button("재개", () => run("task.resume", { id: task.id }, "재개했습니다."), { tone: "primary" })}</View>
         : asking === "hold" ? <>
           {field("보류 이유 (선택)", reason, setReason)}
@@ -115,17 +116,17 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
             {button("취소", () => setAsking(null))}
           </View>
         </> : asking === "finish" ? <>
-          {line("결과를 확인했나요? 완료하면 세션이 더 이상 보고할 수 없습니다.")}
+          {line("결과를 확인했나요? 완료하면 카드를 더 이상 바꿀 수 없습니다.")}
           <View style={row}>
             {button("확인했고 완료합니다", () => run("task.finish", { id: task.id }, "완료했습니다."), { tone: "primary" })}
             {button("취소", () => setAsking(null))}
           </View>
         </> : <View style={row}>
-          {button("보류", () => setAsking("hold"))}
-          {button("완료", () => setAsking("finish"), { disabled: task.status === "awaiting" })}
+          {flow?.session && button("보류", () => setAsking("hold"))}
+          {button("완료", () => setAsking("finish"), { disabled: task.status === "awaiting" || waitingChildren > 0 })}
         </View>)}
     </View>
-    <View style={section}>
+    {flow && <View style={section}>
       {heading("리포트")}
       {!reports.length && line("아직 보고가 없습니다.")}
       {reports.map((item) => <View key={item.id} style={{ gap: 3, borderTopWidth: 1, borderColor: colors.border, paddingTop: 8 }}>
@@ -137,7 +138,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
         {line("다음 · " + item.next)}
       </View>)}
       {flow.reports.length > 3 && button(all ? "최근 리포트만 보기" : `이전 리포트 ${flow.reports.length - 3}개 보기`, () => setAll(!all))}
-    </View>
+    </View>}
     {earlier.length > 0 && <View style={section}>
       {heading("이전 메인 세션")}
       {earlier.map((item) => <View key={item.chat_url + item.started_at}>

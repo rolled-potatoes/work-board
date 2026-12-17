@@ -47,7 +47,7 @@ class SessionTest(unittest.TestCase):
                          recommendation="가", po_chat_url=chat_url, options=["가", "나"])
 
     def deliver(self, id, reply=None, error=None):
-        def exchange(_store, _executor, request):
+        def exchange(request):
             self.sent.append(request)
             if error:
                 raise BoardError(error)
@@ -55,14 +55,14 @@ class SessionTest(unittest.TestCase):
                 reply()
             return {"chat_url": request["chat_url"], "delivered": True}
         self.sent = getattr(self, "sent", [])
-        with patch("board.worker.exchange_for_chat", exchange):
+        with patch("board.worker.exchange", exchange):
             deliver_decision(self.store, id)
 
     def test_attach_starts_work_without_a_run_grade_or_model(self):
         id = self.card()
         flow = self.call("task.attach", id=id, chat_url=A)["flow"]
         self.assertEqual((self.status(id), flow["session"]["chat_url"]), ("running", A))
-        self.assertEqual(self.call("run.list", task_id=id), [])
+        self.assertEqual(self.call("task.show", id=id)["runs"], [])
         self.assertFalse(pending(self.store))
         self.assertEqual(len(self.call("task.attach", id=id, chat_url=A)["flow"]["sessions"]), 1)
         with self.assertRaisesRegex(BoardError, "다른 메인 세션"):
@@ -169,99 +169,34 @@ class SessionTest(unittest.TestCase):
                               "params": {"name": "task_finish", "arguments": {"id": id}}}, self.store, None)
         self.assertIn("error", reply)
 
-    def test_session_and_legacy_execution_do_not_mix_on_one_card(self):
-        id = self.card(instruction="수행", acceptance="확인")
-        self.call("task.attach", id=id, chat_url=A)
-        for mode in ("manual", "plan", "delegate"):
-            with self.assertRaisesRegex(BoardError, "메인 세션"):
-                self.call("run.start", task_id=id, mode=mode)
-        with self.assertRaises(BoardError):
-            self.call("task.ready", id=id)
-        self.assertFalse(self.call("task.show", id=id)["can_start_manual"])
-        legacy = self.card(instruction="수행", acceptance="확인")
-        self.call("run.start", task_id=legacy, mode="manual")
-        with self.assertRaisesRegex(BoardError, "기존 실행"):
-            self.call("task.attach", id=legacy, chat_url=A)
-        self.assertIsNone(self.call("task.show", id=legacy)["flow"])
-        # Legacy questions keep their own status rules.
-        self.ask(legacy, "legacy", chat_url=B)
-        self.assertEqual(self.status(legacy), "running")
-
-    def test_dependencies_accept_a_finished_session_card(self):
-        first = self.card()
-        second = self.card("다음", instruction="수행", acceptance="확인")
-        self.call("task.depend", id=second, after=[first])
-        with self.assertRaisesRegex(BoardError, "선행"):
-            self.call("task.attach", id=second, chat_url=B)
-        self.call("task.attach", id=first, chat_url=A)
-        self.report(first, evidence="확인함")
+    def test_a_card_starts_after_the_cards_it_and_its_parent_depend_on(self):
+        first, parent = self.card("먼저"), self.card("상위")
+        child = self.card("하위", parent_id=parent)
+        self.call("task.depend", id=parent, after=[first])
+        for id in (parent, child):
+            with self.assertRaisesRegex(BoardError, "선행"):
+                self.call("task.attach", id=id, chat_url=A)
         self.call("task.finish", id=first)
-        run = self.call("run.start", task_id=second, mode="manual")
-        self.assertEqual(run["snapshot"]["predecessors"][0]["evidence"], "확인함")
+        self.call("task.attach", id=child, chat_url=A)
+        with self.assertRaisesRegex(BoardError, "시작한 카드"):
+            self.call("task.depend", id=child, after=[])
 
-    def test_one_family_uses_one_way_of_working(self):
-        parent = self.card("상위", instruction="수행", acceptance="확인")
-        one, two = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘"))
-        self.call("task.attach", id=one, chat_url=A)
-        for card, mode in ((parent, "batch"), (two, "manual"), (two, "delegate"), (parent, "plan")):
-            with self.assertRaisesRegex(BoardError, "메인 세션"):
-                self.call("run.start", task_id=card, mode=mode)
-        self.call("task.attach", id=two, chat_url=B)
-        self.call("task.attach", id=parent, chat_url=A)
-        with self.assertRaisesRegex(BoardError, "하위 카드"):
-            self.call("task.finish", id=parent)
-        self.call("task.finish", id=one)
-        self.call("task.delete", id=two)
-        self.ask(parent, "parent")
-        self.assertEqual(self.status(parent), "awaiting")
-        self.assertEqual(self.call("run.list", task_id=parent), [])
-        other = self.card("기존 상위")
-        child = self.card("기존 하위", parent_id=other, instruction="수행", acceptance="확인")
-        sibling = self.card("새 하위", parent_id=other)
-        self.call("run.start", task_id=child, mode="manual")
-        for card in (other, sibling):
-            with self.assertRaisesRegex(BoardError, "기존 실행"):
-                self.call("task.attach", id=card, chat_url=A)
-
-    def accept(self, id, result="기존 결과"):
-        run = self.call("run.start", task_id=id, mode="manual")
-        self.call("run.submit", id=run["id"], result=result, evidence="확인")
-        self.call("run.review", id=run["id"], decision="accept", note="확인")
-
-    def test_parent_of_finished_session_children_can_be_finished_and_followed(self):
-        parent = self.card("상위", instruction="수행", acceptance="확인")
-        follower = self.card("후속", instruction="수행", acceptance="확인")
-        self.call("task.depend", id=follower, after=[parent])
-        one, two, spare = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘", "셋"))
-        # A child accepted the old way leaves no open run, so a session may take its sibling.
-        self.accept(one)
-        self.call("task.attach", id=two, chat_url=A)
-        self.report(two, done="세션 결과")
-        with self.assertRaisesRegex(BoardError, "하위 카드"):
-            self.call("task.finish", id=parent)
-        self.call("task.finish", id=two)
-        self.call("task.delete", id=spare)
-        shown = self.call("task.show", id=parent)
-        self.assertEqual((shown["runs"], shown["can_start_manual"], shown["session_family"]), ([], False, True))
-        self.assertFalse(self.call("task.show", id=follower)["session_family"])
-        self.assertEqual(self.call("task.finish", id=parent)["status"], "done")
-        result = self.call("run.start", task_id=follower, mode="manual")["snapshot"]["predecessors"][0]["result"]
-        self.assertIn("기존 결과", result)
-        self.assertIn("세션 결과", result)
-        with self.assertRaises(BoardError):
-            self.call("task.finish", id=self.card("세션 없는 카드"))
-
-    def test_older_build_run_beside_a_session_child_can_still_be_accepted(self):
+    def test_parent_finishes_after_its_children_and_work_without_a_session_can_be_closed(self):
         parent = self.card("상위")
-        one, two = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘"))
+        one, two = (self.card(t, parent_id=parent) for t in ("하나", "둘"))
         self.call("task.attach", id=one, chat_url=A)
-        with patch("board.sessions.require_legacy"):
-            run = self.call("run.start", task_id=two, mode="manual")
-        self.call("task.finish", id=one)
-        self.call("run.submit", id=run["id"], result="둘", evidence="확인")
-        self.call("run.review", id=run["id"], decision="accept", note="확인")
-        self.assertEqual(self.call("run.list", task_id=parent), [])
+        for id in (one, two):
+            with self.assertRaisesRegex(BoardError, "하위 카드"):
+                self.call("task.finish", id=parent)
+            self.call("task.finish", id=id)
         self.assertEqual(self.call("task.finish", id=parent)["status"], "done")
+        with self.assertRaises(BoardError):
+            self.card("늦은 하위", parent_id=parent)
+
+    def test_the_card_can_be_edited_while_a_question_waits(self):
+        id = self.attached()
+        self.ask(id)
+        self.assertEqual(self.call("task.edit", id=id, spec="보완")["status"], "awaiting")
 
     def test_finishing_during_a_failing_send_leaves_no_warning(self):
         id = self.attached()
@@ -298,32 +233,12 @@ class SessionTest(unittest.TestCase):
         self.report(id)
         self.assertEqual(self.status(id), "running")
 
-    def test_followers_receive_the_session_result_after_an_older_accepted_run(self):
-        first = self.card(instruction="수행", acceptance="확인")
-        second = self.card("다음", instruction="수행", acceptance="확인")
-        self.call("task.depend", id=second, after=[first])
-        run = self.call("run.start", task_id=first, mode="manual")
-        self.call("run.submit", id=run["id"], result="OLD", evidence="확인")
-        self.call("run.review", id=run["id"], decision="accept", note="확인", kind="result")
-        question = self.call("decision.list")[0]
-        self.call("decision.answer", id=question["id"], choice="수정 요청")
-        self.call("task.attach", id=first, chat_url=A)
-        self.report(first, done="NEW")
-        self.call("task.finish", id=first)
-        started = self.call("run.start", task_id=second, mode="manual")
-        self.assertEqual(started["snapshot"]["predecessors"][0]["result"], "NEW")
-
-    def test_finishing_cancels_undelivered_answers_and_rejects_a_run_from_an_older_build(self):
+    def test_finishing_cancels_undelivered_answers(self):
         id = self.attached()
         queued, failed = self.ask(id, "queued"), self.ask(id, "failed")
         for item in (queued, failed):
             self.call("decision.answer", id=item["id"], choice="가")
         self.deliver(failed["id"], error="닫힌 대화")
-        self.store.db.execute("""INSERT INTO runs(id,task_id,mode,state,snapshot,created_at)
-                                 VALUES('old',?,'manual','working','{}','2026-12-17')""", (id,))
-        with self.assertRaisesRegex(BoardError, "기존 실행"):
-            self.call("task.finish", id=id)
-        self.store.db.execute("DELETE FROM runs WHERE id='old'")
         self.assertIsNone(self.call("task.finish", id=id)["flow"]["delivery_error"])
         self.assertFalse(pending(self.store))
         self.assertEqual({d["answer"] for d in self.call("decision.list")}, {"가"})

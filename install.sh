@@ -39,13 +39,30 @@ if (( verify_only )); then
   echo "PASS workboard"
   exit 0
 fi
-mkdir -p "$dst/board" "$dst/web" "$(dirname "$bin")"
+# Cards that earlier builds are still executing have no way to continue here. Stop before changing anything.
+python3 - <<'PY'
+import os, pathlib, sqlite3, sys
+base = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state")
+path = pathlib.Path(os.environ.get("WORKBOARD_DB") or base / "workboard/board.db").expanduser()
+if path.exists():
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone():
+        rows = db.execute("""SELECT DISTINCT t.id, json_extract(t.body,'$.title') FROM runs r JOIN tasks t ON t.id=r.task_id
+                             WHERE t.status!='done' AND (r.mode='plan' OR r.state IN ('queued','working','review'))""").fetchall()
+        if rows:
+            print("기존 방식으로 진행 중인 카드가 있어 설치하지 않았습니다. 완료하거나 삭제한 뒤 다시 실행하세요.", file=sys.stderr)
+            for row in rows:
+                print(f"- {row[1]} ({row[0]})", file=sys.stderr)
+            sys.exit(1)
+PY
+# Files of earlier builds must not stay beside the new ones. The database lives elsewhere.
+rm -rf "$dst/board" "$dst/web"
+mkdir -p "$dst/board" "$(dirname "$bin")"
 install -m 644 "$src"/board/*.py "$dst/board/"
-install -m 644 "$src"/web/* "$dst/web/"
 install -m 644 "$src/README.md" "$dst/GUIDE.md"
 install -m 755 "$src/workboard" "$dst/workboard"
 [[ -L "$bin" ]] || ln -s "$dst/workboard" "$bin"
-# A delivery worker keeps running the code it started with. Deliveries are stored, so the next
+# A delivery worker keeps running the code it started with. Answers are stored, so the next
 # command starts a new worker that resends with the same message IDs.
 if pkill -f -- "$dst/workboard worker"; then
   "$bin" board counts > /dev/null
@@ -62,6 +79,7 @@ with open(sys.argv[1]) as f:
     if json.load(f).get("pluginsEnabled") is not True:
         sys.exit("Paseo 설정에서 신뢰 플러그인을 활성화한 뒤 --paseo 설치를 실행하세요.")
 PY
+rm -rf "$dst"/runner/*.mjs "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 install -m 644 "$src"/runner/*.mjs "$src"/runner/package*.json "$dst/runner/"
 install -m 644 "$src"/paseo/*.{json,md,tsx,ts} "$dst/paseo/"

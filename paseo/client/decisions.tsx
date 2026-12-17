@@ -5,7 +5,7 @@ import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
 import { decisionDestination, isPendingQuestion, type Inbox } from "../shared/decision-inbox";
 import { Permissions } from "./permissions";
-import { openPoChat } from "./po-chat";
+import { openSessionChat } from "./session-chat";
 
 type Decision = typeof userDecision._output;
 type Colors = PluginScreenProps["theme"]["colors"];
@@ -59,7 +59,7 @@ function Question({ item, colors, navigation, save }: {
     setOpening(true);
     setNavigationError("");
     try {
-      await openPoChat(destination, navigation);
+      await openSessionChat(destination, navigation);
     } catch (e) {
       setNavigationError("대화 열기 실패 · " + String(e));
     } finally {
@@ -92,7 +92,7 @@ function Question({ item, colors, navigation, save }: {
       {label(item.recommendation, false, expanded ? undefined : 3)}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {button(expanded ? "상세 접기" : "상세 보기", () => setExpanded(!expanded), false, expanded)}
-        {destination && button(opening ? "대화 확인 중…" : item.context.main_session ? "질문을 올린 메인 세션 열기" : "질문을 올린 PO 대화 열기", () => void openChat(), opening)}
+        {destination && button(opening ? "세션 확인 중…" : "질문을 올린 세션 열기", () => void openChat(), opening)}
       </View>
       {!!navigationError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{navigationError}</Text>}
       {expanded && (detail || !pending || (reviewSummary && reviewSummary !== item.impact)) && <View style={{ gap: 8, backgroundColor: colors.surface1, borderRadius: 8, padding: 12 }}>
@@ -130,15 +130,11 @@ function Question({ item, colors, navigation, save }: {
       </>}
       {pending && (
         <>
-          {item.context.review_summary ? <>
-            {label("결정 사유 (선택)")}
-            <TextInput accessibilityLabel="결정 사유" multiline value={reason} editable={!busy}
-              onChangeText={setReason} style={{ ...border, padding: 8, color: colors.foreground }} />
-          </> : <>{label("직접 입력")}
+          {label("직접 입력")}
           <TextInput accessibilityLabel={item.question + " 직접 입력"} multiline value={input} editable={!busy}
             style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }}
-            onChangeText={(value) => { setInput(value); select(""); }} /></>}
-          {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice, ...(reason.trim() ? { reason } : {}) } : { answer: input }),
+            onChangeText={(value) => { setInput(value); select(""); }} />
+          {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice } : { answer: input }),
             busy || (!choice && !input.trim()), undefined, true)}
         </>
       )}

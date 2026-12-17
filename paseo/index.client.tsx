@@ -80,7 +80,7 @@ export default function contribute(client: PluginClientContext) {
     }
     return store;
   }
-  client.addSettingsScreen({ id: "models", title: "전역 모델 설정", icon: "Settings",
+  client.addSettingsScreen({ id: "models", title: "추천 모델 설정", icon: "Settings",
     Component: props => <ModelPolicy key={props.host.id} theme={props.theme} />,
   });
   client.addScreen({

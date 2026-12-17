@@ -1,7 +1,7 @@
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { decisionDestination } from "../shared/decision-inbox";
 
-export async function openPoChat(
+export async function openSessionChat(
   destination: NonNullable<ReturnType<typeof decisionDestination>>,
   navigation: PluginScreenProps["navigation"],
   beforeOpen?: () => (() => void),

@@ -9,21 +9,19 @@ import {
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
 import { newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
 import { activeBoards } from "../shared/active-board";
-import { PoButton } from "./po-button";
+import { SessionButton } from "./session-button";
 import { FlowPanel, FlowSummary, useSessionStates } from "./flow";
 import { focusBoardControl, readLegacyBoardPreferences } from "./web";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
   kanban,
   card,
-  cleanupCandidates,
   detail,
   pickFolder,
   folderResult,
   grades,
   project,
   rpc,
-  run,
   stages,
   type Card,
   type Detail,
@@ -59,13 +57,9 @@ const runMode: Record<string, string> = {
   aggregate: "결과 취합",
 };
 const runState: Record<string, string> = {
-  queued: "연결 대기",
-  working: "진행 중",
-  review: "검토 대기",
   accepted: "검증 완료",
   rejected: "반려",
-  handed_off: "일괄 위임으로 인계",
-  scope_changed: "하위 카드 삭제로 종료",
+  working: "마무리되지 않음",
 };
 const split = (str: string) =>
   str
@@ -84,8 +78,8 @@ const laneGap = 10;
 
 const gradeLabel = (grade: Card["grade"]) => "작업 등급 · " + (grade || "미지정");
 
-type Visit = { id: string; x: number; y: number; contextY: number; expandedRun: string; sections?: Record<string, boolean>; cardFocus?: string; focusStage?: Stage };
-const visit = (id: string): Visit => ({ id, x: 0, y: 0, contextY: 0, expandedRun: "" });
+type Visit = { id: string; x: number; y: number; contextY: number; sections?: Record<string, boolean>; cardFocus?: string; focusStage?: Stage };
+const visit = (id: string): Visit => ({ id, x: 0, y: 0, contextY: 0 });
 
 type BoardReturn = {
   stage: Stage;
@@ -187,10 +181,6 @@ function DetailPressable({ focusColor, restoreFocus, style, ...props }: Pressabl
   );
 }
 
-function activeRun(task: Detail) {
-  return task.runs.find((r) => r.mode !== "plan" && ["queued", "working", "review"].includes(r.state));
-}
-
 export function Board({ theme, layout, navigation, host, params, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
   return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openModelSettings }} />;
 }
@@ -278,27 +268,18 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const [newCard, setNewCard] = useState(false),
     [newProject, setNewProject] = useState(""),
     [newTitle, setNewTitle] = useState("");
-  const [expandedRun, setExpandedRun] = useState(resume?.page.expandedRun ?? "");
-  const [cleanup, setCleanup] = useState<{ id: string; trees: typeof cleanupCandidates._output; selected: string[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState("");
   const [msg, notice] = useState(""),
     [actionError, setActionError] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(""),
-    [evidence, setEvidence] = useState(""),
-    [urls, setUrls] = useState("");
   const [nonce, reload] = useState(0),
     lock = useRef(false),
-    waiting = useRef(""),
     generation = useRef(0);
   const [page, setPage] = useState(() => resume?.page ?? (startFocus && !layout.compact
     ? { ...visit(""), x: laneOffset(startFocus, preferences.collapsed.filter((value) => value !== startFocus)) } : visit("")));
   const [sections, setSections] = useState<Record<string, boolean>>(resume?.page.sections ?? {});
   const tid = page.id;
-  const [targetLines, setTargetLines] = useState("");
-  const [pullRequests, setPullRequests] = useState("");
-  useEffect(() => { setTargetLines(""); setPullRequests(""); }, [tid, t?.completion?.decision?.id]);
   const trail = useRef<Visit[]>(resume?.trail ?? []);
   const selected = useRef(""),
     editVersion = useRef(false);
@@ -354,19 +335,6 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
           setDraft({ ...d, links: d.links.join("\n") });
           setRevision(d.revision);
           setDeps(d.after);
-          setResult("");
-          setEvidence("");
-          setUrls("");
-        }
-        const linked = d?.runs.find(
-          (v) => v.id === waiting.current && v.agent_id,
-        );
-        if (
-          linked?.agent_id &&
-          !linked.deliveries.some((j) => j.phase !== "done")
-        ) {
-          waiting.current = "";
-          openChat(linked.agent_id);
         }
       } catch (e) {
         if (alive) setError(String(e));
@@ -379,7 +347,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       alive = false;
       clearTimeout(timer);
     };
-  }, [call, pid, tid, nonce, openChat, archived, compact, period, showing]);
+  }, [call, pid, tid, nonce, archived, compact, period, showing]);
 
   async function act(fn: () => Promise<void | string>, success = "저장했습니다.") {
     if (lock.current) return;
@@ -400,7 +368,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   function openCard(id: string) {
     if (id === tid) return;
     if (!tid || compact) trail.current.push({
-      ...page, expandedRun, sections: { ...sections, actions: false },
+      ...page, sections: { ...sections, actions: false },
       cardFocus: tid ? undefined : id,
       focusStage: tid ? undefined : rootStage(id),
     });
@@ -422,7 +390,6 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
     setStage(state.stage);
     setArchived(state.archived);
     setPid(state.pid);
-    setExpandedRun(state.page.expandedRun);
     trail.current = [...state.trail];
     returnFocus.current = state.focus;
     selectPage(state.page);
@@ -460,14 +427,11 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
     generation.current++;
     if (id === tid) reload((n) => n + 1);
     selectionVersion.current++;
-    waiting.current = "";
     selected.current = "";
     setTask(null);
     setNewCard(false);
     setProjectForm(null);
     setConfirmDelete("");
-    setCleanup(null);
-    setExpandedRun(next.expandedRun);
     notice("");
     setActionError("");
   }
@@ -654,39 +618,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       openCard(d.id);
       setNewTitle("");
     });
-  function start(mode: string, target = t, targetRevision = revision) {
-    if (!target) return;
-    void act(async () => {
-      const last = target.runs.find((v) => v.mode !== "plan");
-      const parts = [target.id, mode, targetRevision, last?.id ?? "first"];
-      if (mode === "delegate" || mode === "batch") {
-        const policy = await call({ op: "board.modelPolicy", args: {} });
-        if (policy && typeof policy === "object" && "revision" in policy) parts.push(String(policy.revision));
-        for (const child of target.children) parts.push(child.id + "-" + child.revision);
-      }
-      const request_id = parts.join("/");
-      const response = await call({
-          op: "run.start",
-          args: {
-            task_id: target.id,
-            mode,
-            expected_revision: targetRevision,
-            request_id,
-          },
-        });
-      if (response && typeof response === "object" && "pending_choice" in response) {
-        return String(response.message);
-      }
-      const r = run.parse(response);
-      if (mode === "plan") {
-        waiting.current = r.id;
-      }
-    });
-  }
-  const active = t && activeRun(t);
-  const frozen = t?.status === "done" || t?.status === "awaiting";
-  const completion = t?.completion;
-  const decision = completion?.decision;
+  const frozen = t?.status === "done";
   const mobileParent = t?.parent_id ? cards.find((item) => item.id === t.parent_id) : undefined;
   function bodyField(key: keyof typeof names) {
     if (!t) return null;
@@ -706,7 +638,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const childButton = (ch: Card) => (
     <View key={ch.id} style={{ gap: 4 }}>
       <DetailPressable focusColor={c.accent} accessibilityRole="button"
-        accessibilityLabel={ch.title + " · " + (ch.status === "done" ? "하위 작업 인수" : stages[ch.status]) + " · " + gradeLabel(ch.grade)}
+        accessibilityLabel={ch.title + " · " + stages[ch.status] + " · " + gradeLabel(ch.grade)}
         accessibilityState={{ selected: ch.id === tid, disabled: busy }} disabled={busy}
         onPress={() => openCard(ch.id)}
         style={({ pressed }) => ({
@@ -716,11 +648,11 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
         })}>
         <Text numberOfLines={2} style={sectionTitle}>{ch.title}</Text>
         <View style={row}>
-          {statusBadge(ch.status, true)}
+          {statusBadge(ch.status)}
           <Text style={{ ...metadata, ...pill }}>{gradeLabel(ch.grade)}</Text>
         </View>
       </DetailPressable>
-      {poButton(ch, "related")}
+      {sessionButton(ch, "related")}
     </View>
   );
   const peers = t
@@ -743,19 +675,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const desktop = Boolean(tid) && !compact;
   const entry = cards.find((v) => v.id === tid);
   const parent = parentDetail?.id === (entry?.parent_id ?? tid) ? parentDetail : null;
-  const parentRun = parent && activeRun(parent);
-  const dependenciesDone = (card: Card) => card.after.every((id) => cards.some((v) => v.id === id && v.status === "done"));
-  const executable = (card: Card) => Boolean(card.instruction && card.acceptance);
-  const remaining = parent?.children.filter((v) => ["todo", "planning", "ready"].includes(v.status) && !["human", "individual"].includes(v.owner ?? "")) ?? [];
-  const batchAvailable = parent && !parent.session_family && !archived && !["done","awaiting"].includes(parent.status) && dependenciesDone(parent)
-    && (!parentRun || (parentRun.mode === "manual" && parentRun.state === "working"))
-    && remaining.length > 0 && remaining.every(executable);
-  const delegateAvailable = t && !t.session_family && !archived && !t.children.length && !frozen && !active
-    && t.owner !== "human" && executable(t) && dependenciesDone(t)
-    && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
   const { lanes, childrenByParent, projectTitles, completedByProject } = useMemo(() => {
     const lanes: Record<Stage, Card[]> = {
-      todo: [], planning: [], ready: [], running: [], review: [], awaiting: [], done: [],
+      todo: [], running: [], awaiting: [], done: [],
     };
     const childrenByParent = new Map<string, Card[]>();
     const completedByProject = new Map<string, Card[]>();
@@ -780,10 +702,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   }, [cards, projects, pid, visibleRoots]);
   const stageColor: Record<Stage, string> = {
     todo: c.foregroundMuted,
-    planning: c.accent,
-    ready: c.foregroundMuted,
     running: c.accent,
-    review: c.statusWarning,
     awaiting: c.statusWarning,
     done: c.statusSuccess,
   };
@@ -793,11 +712,11 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const statusDot = (key: Stage) => (
     <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: stageColor[key] }} />
   );
-  function statusBadge(status: Stage, child = false) {
+  function statusBadge(status: Stage) {
     return (
       <View style={{ ...pill, flexDirection: "row", alignItems: "center", gap: 5 }}>
         {statusDot(status)}
-        <Text style={metadata}>{child && status === "done" ? "하위 작업 인수" : stages[status]}</Text>
+        <Text style={metadata}>{stages[status]}</Text>
       </View>
     );
   }
@@ -805,17 +724,17 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
     const task = cards.find((item) => item.id === id);
     return task?.parent_id ? cards.find((item) => item.id === task.parent_id)?.status : task?.status;
   }
-  function poButton(task: Card, placement: "list" | "detail" | "related") {
-    if (task.flow && !task.flow.session) return null;
+  function sessionButton(task: Card, placement: "list" | "detail" | "related") {
+    if (!task.flow?.session) return null;
     const focus = placement + ":" + task.id;
-    return <PoButton task={task} colors={c} navigation={navigation}
+    return <SessionButton task={task} colors={c} navigation={navigation}
       restoreFocus={() => {
         if (returnFocus.current !== focus) return false;
         returnFocus.current = undefined;
         return true;
       }}
       remember={() => {
-        const state = { stage, archived, pid, page: { ...page, expandedRun, sections,
+        const state = { stage, archived, pid, page: { ...page, sections,
           focusStage: placement === "list" ? rootStage(task.id) : undefined },
           trail: [...trail.current], focus, focusStage, from: instance.current };
         boardReturns.set(host.id, state);
@@ -848,12 +767,12 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
             <Text style={{ ...metadata, ...pill }}>{gradeLabel(task.grade)}</Text>
           </View>
           {children.length > 0 && (
-            <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 인수"}</Text>
+            <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 완료"}</Text>
           )}
           <FlowSummary task={task} state={stateOf(task)} colors={c} />
           <Text style={metadata}>카드 상세 열기 ›</Text>
         </DetailPressable>
-        <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(task, "list")}</View>
+        {task.flow?.session && <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{sessionButton(task, "list")}</View>}
         {children.map((child) => (
           <View key={child.id} style={{ borderTopWidth: 1, borderColor: c.border }}>
             <DetailPressable focusColor={c.accent} accessibilityRole="button" disabled={busy} onPress={() => openCard(child.id)}
@@ -863,10 +782,10 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 backgroundColor: pressed ? c.surface2 : c.surface0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
               })}>
               <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
-              <Text style={metadata}>{(child.status === "done" ? "하위 작업 인수" : stages[child.status]) + " · " + gradeLabel(child.grade)}</Text>
+              <Text style={metadata}>{stages[child.status] + " · " + gradeLabel(child.grade)}</Text>
               <FlowSummary task={child} state={stateOf(child)} colors={c} />
             </DetailPressable>
-            <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(child, "list")}</View>
+            {child.flow?.session && <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{sessionButton(child, "list")}</View>}
           </View>
         ))}
       </View>
@@ -917,7 +836,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       {!tid && <>
       {line(chosenProject?.title ?? "전체 프로젝트", true)}
       <View style={row}>
-        {button("전역 모델 설정", openModelSettings)}
+        {button("추천 모델 설정", openModelSettings)}
         {button("전체 프로젝트", () => { setPid(""); choose(""); })}
         {projects.map((p) =>
           button(
@@ -969,7 +888,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
               void act(async () => {
                 await call({ op: archived ? "project.restore" : "project.archive", args: { id: chosenProject.id } });
                 choose("");
-              }, archived ? "프로젝트를 복원했습니다." : "프로젝트를 보관하고 대기 중인 실행을 멈췄습니다.")
+              }, archived ? "프로젝트를 복원했습니다." : "프로젝트를 보관했습니다.")
             )}
             {button("취소", () => {
               setProjectForm(null);
@@ -995,7 +914,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       {t && (
         <View style={detailCard}>
           <View style={{ ...row, alignItems: "center" }}>
-            {statusBadge(t.status, Boolean(t.parent_id))}
+            {statusBadge(t.status)}
             <Text style={{ ...metadata, ...pill }}>{gradeLabel(t.grade)}</Text>
             <Text style={metadata}>
               {"본문 v" + revision + (revision === t.revision ? "" : " · 새 판본 v" + t.revision)}
@@ -1007,7 +926,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 lineHeight: compact ? 30 : 32, fontWeight: "700" }}>
               {t.title}
             </Text>
-            {poButton(t, "detail")}
+            {sessionButton(t, "detail")}
           </View>
           <View style={{ ...row, alignItems: "center" }}>
             <Text selectable style={{ ...metadata, flexShrink: 1 }}>{"카드 ID · " + t.id}</Text>
@@ -1017,7 +936,6 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 notice("카드 ID를 복사했습니다.");
               })
               .catch(reportError))}
-            {desktop && delegateAvailable && button("개별 위임", () => start("delegate"))}
           </View>
         </View>
       )}
@@ -1034,7 +952,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
         </View>}
       </View>}
       {projects.length > 0 &&
-        (!tid || (t && !t.parent_id && !frozen && !active)) &&
+        (!tid || (t && !t.parent_id && !frozen)) &&
         button(tid ? "하위 카드로 분할" : "카드 만들기", () => {
           setNewProject(t?.project_id ?? pid);
           setNewCard((v) => !v);
@@ -1094,16 +1012,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       </>}
       {t && (
         <View style={{ gap: 12 }}>
-          {t.flow && <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
+          <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
             heading={heading} line={line} button={button} field={field} act={act}
-            call={(op, args) => call({ op, args })} />}
-          {!t.flow && t.session_family && !frozen && t.children.length > 0 && <View style={detailCard}>
-            {heading("진행 상황")}
-            {t.children.every((child) => child.status === "done") ? <>
-              {line("하위 카드를 모두 완료했습니다. 전체 결과를 확인한 뒤 완료하세요.")}
-              {button("완료", () => void act(async () => { await call({ op: "task.finish", args: { id: t.id } }); }, "완료했습니다."), { tone: "primary" })}
-            </> : line("메인 세션이 하위 카드를 맡고 있습니다. 하위 카드를 모두 완료하면 이 카드를 완료할 수 있습니다.")}
-          </View>}
+            call={(op, args) => call({ op, args })} />
           <View style={detailCard}>
             {heading(frozen ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
@@ -1162,121 +1073,13 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
               </View>
             )}
           </View>
-          {completion && frozen && <View style={detailCard}>
-            {heading(t.status === "done" ? "완료 근거" : "사용자 판단 대기")}
-            {!decision && t.completion_kind !== "result" && <>
-              {field("개발 반영 대상 (한 줄에 저장소 | 출발 브랜치 | 검수 커밋 | 대상 브랜치)", targetLines, setTargetLines, true)}
-              {button("병합 방식 요청", () => void act(async () => {
-                await call({ op: "run.requestCompletion", args: { id: completion.run_id, kind: "development", target_lines: targetLines } });
-              }))}
-            </>}
-            {!decision && t.completion_kind !== "development" && button("비개발 결과 확인 요청", () => void act(async () => {
-              await call({ op: "run.requestCompletion", args: { id: completion.run_id, kind: "result" } });
-            }))}
-            {decision && line(decision.context.review_summary ?? decision.impact)}
-            {decision && line(decision.answer ? "사용자 결정 · " + decision.answer : "내 결정에서 응답하세요.")}
-            {decision?.answer === "보류" && button("판단 재개", () => void act(async () => {
-              await call({ op: "decision.resume", args: { id: decision.id } });
-            }))}
-            {decision && !completion.completed_at && ["직접 병합", "PR 생성"].includes(decision.answer ?? "") && <>
-              {decision.answer === "PR 생성" && field("대상 순서대로 PR URL (한 줄에 하나)", pullRequests, setPullRequests, true)}
-              {button("대상 반영 확인", () => void act(async () => {
-                await call({ op: "run.verifyCompletion", args: { id: decision.id,
-                  pr_urls: decision.answer === "PR 생성" ? (pullRequests.trim() ? split(pullRequests) : completion.pr_urls ?? []) : [] } });
-              }), { tone: "primary" })}
-            </>}
-            {completion.error && line(completion.error)}
-            {completion.completed_at && line(JSON.stringify(completion.proof, null, 2))}
-          </View>}
-          {t.cleanup_resources.length > 0 && <View style={detailCard}>
-            {heading("완료 후 정리")}
-            {t.cleanup_resources.map((item) => <View key={item.id} style={{ gap: 4 }}>
-              {line((item.kind === "session" ? "세션 · " : "워크트리 · ") +
-                ({ waiting: "대기", success: "성공", preserved: "보존", failed: "실패" }[item.state]))}
-              {line(item.resource)}
-              {item.reason && line(item.reason)}
-              {item.state === "failed" && button("정리 재시도", () => void act(async () => {
-                await call({ op: "task.cleanupRetry", args: { id: t.id, resource_id: item.id } });
-              }))}
-            </View>)}
-          </View>}
-          {t.can_cleanup && (cleanup?.id !== t.id
-            ? button("세션·워크트리 정리", () => void act(async () => {
-                const trees = cleanupCandidates.parse(await call({ op: "task.cleanupPreview", args: { id: t.id } }));
-                setCleanup({ id: t.id, trees, selected: [] });
-              }, ""))
-            : <View style={detailCard}>
-                {heading("세션 보관 및 워크트리 정리")}
-                {!cleanup.trees.length && line("결과 파일에서 찾은 워크트리가 없습니다.")}
-                {cleanup.trees.map((tree) => {
-                  const checked = cleanup.selected.includes(tree.path);
-                  return <View key={tree.path}>
-                    <DetailPressable focusColor={c.accent} accessibilityRole="checkbox" accessibilityState={{ checked }} disabled={busy}
-                      onPress={() => setCleanup({ ...cleanup, selected: checked
-                        ? cleanup.selected.filter((path) => path !== tree.path) : [...cleanup.selected, tree.path] })}>
-                      {line((checked ? "☑ " : "☐ ") + tree.path)}
-                    </DetailPressable>
-                    {line("함께 참조한 카드 · " + (tree.shared.map((card) => card.title + " (" + card.id + ")").join(", ") || "없음"))}
-                  </View>;
-                })}
-                {button(cleanup.selected.length ? "세션 보관 및 선택한 워크트리 정리" : "세션만 보관", () => void act(async () => {
-                  try {
-                    await call({ op: "task.cleanup", args: { id: t.id, worktrees: cleanup.selected } });
-                  } finally {
-                    setCleanup(null);
-                  }
-                }, "정리를 마쳤습니다."), { tone: "danger" })}
-                {button("취소", () => setCleanup(null))}
-              </View>)}
-          {!archived && !frozen && !active && !t.session_family && (
-            <View style={detailCard}>
-              {heading("작업 상태와 실행")}
-              <View style={row}>
-                {["todo", "planning", "ready"].includes(t.status) &&
-                  button("기획 맡기기", () => start("plan"))}
-                {["todo", "planning", "ready"].includes(t.status) &&
-                  button(
-                    "실행 대기로",
-                    () =>
-                      void act(async () => {
-                        await call({ op: "task.ready", args: { id: t.id } });
-                      }),
-                  )}
-                {t.can_start_manual && t.revision === revision && <View style={{ gap: 6 }}>
-                  {disclosure("actions", "추가 작업")}
-                  {sections.actions && button("직접 수행", () => start("manual"))}
-                </View>}
-                {!desktop && (t.children.length
-                  ? button("나머지 일괄 위임", () => start("batch"))
-                  : button("개별 위임", () => start("delegate")))}
-                {t.parent_id &&
-                  button(
-                    t.owner === "human" ? "사람 담당 해제" : "사람 담당 예약",
-                    () =>
-                      void act(async () => {
-                        await call({
-                          op: "task.assign",
-                          args: {
-                            id: t.id,
-                            owner: t.owner === "human" ? "unassigned" : "human",
-                          },
-                        });
-                      }),
-                  )}
-              </View>
-            </View>
-          )}
-          {!desktop && !archived && active?.mode === "manual" &&
-            active.state === "working" &&
-            t.children.length > 0 &&
-            button("나머지 일괄 위임", () => start("batch"))}
           {!desktop && t.children.length > 0 && <View style={contextPanel}>
             {heading("하위 카드")}
             {t.children.filter((ch) => ch.status !== "done").map(childButton)}
-            {completedChildren.length > 0 && completedToggle(t.id, "인수된 하위 카드", completedChildren.length)}
+            {completedChildren.length > 0 && completedToggle(t.id, "완료한 하위 카드", completedChildren.length)}
             {expandedCompleted.has(t.id) && completedChildren.map(childButton)}
           </View>}
-          {!active && !frozen && (
+          {t.status === "todo" && (
             <View style={detailCard}>
               {heading("선행 카드")}
               <View style={row}>
@@ -1309,56 +1112,6 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
               )}
             </View>
           )}
-          {active?.mode === "manual" &&
-            active.state === "working" &&
-            t.children.every((child) => child.status === "done") && (
-              <View style={detailCard}>
-                {heading("실행 결과")}
-                {field("결과", result, setResult, true)}
-                {field("확인한 근거", evidence, setEvidence, true)}
-                {field("결과 링크", urls, setUrls, true)}
-                {button(
-                  "검토 요청",
-                  () =>
-                    void act(async () => {
-                      await call({
-                        op: "run.submit",
-                        args: {
-                          id: active.id,
-                          result,
-                          evidence,
-                          result_links: split(urls),
-                        },
-                      });
-                      setEvidence("");
-                    }),
-                  { tone: "primary" },
-                )}
-              </View>
-            )}
-          {active?.state === "review" && !active.batch_id && (
-            <View style={detailCard}>
-              {heading("실행 검토")}
-              {line(active.result || "")}
-              {line(active.evidence || "")}
-              {field("검증 근거 또는 반려 사유", evidence, setEvidence, true)}
-              <View style={row}>
-                {["accept", "reject"].map((d) =>
-                  button(
-                    d === "accept" ? (t.parent_id ? "하위 작업 인수" : "전체 검수 수락") : "반려",
-                    () =>
-                      void act(async () => {
-                        await call({
-                          op: "run.review",
-                          args: { id: active.id, decision: d, note: evidence },
-                        });
-                      }),
-                    { tone: d === "accept" ? "primary" : "danger" },
-                  ),
-                )}
-              </View>
-            </View>
-          )}
           {desktop && !t.parent_id && !frozen && (t.spec || t.decisions) && <View style={detailCard}>
             {heading(names.spec)}{line(t.spec || "—")}
             {heading(names.decisions)}{line(t.decisions || "—")}
@@ -1367,74 +1120,23 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
             {heading("저장된 자료·파일")}
             {t.links.map(resource)}
           </View>}
-          {t.waiting_for_model && line("반려 후 새 배정의 모델 선택을 기다립니다. 담당 PO가 없으면 이 카드에 기획을 배정하세요.")}
-          {!t.parent_id && t.runs.length > 0 && heading("실행 이력")}
-          {t.parent_id && disclosure("history", "지난 실행 이력")}
-          {t.parent_id && sections.history && !t.runs.some((r) => r.id !== active?.id) && line("지난 실행이 없습니다.")}
-          {t.runs.filter((r) => !t.parent_id || r.id === active?.id || sections.history).map((r) => (
+          {(t.runs.length > 0 || (!t.flow && t.questions.length > 0)) && disclosure("history", "이전 방식의 기록")}
+          {sections.history && t.runs.map((r) => (
             <View key={r.id} style={detailCard}>
-              <View style={{ ...row, alignItems: "center" }}>
-                {heading(runMode[r.mode] + " · v" + r.snapshot.task.revision)}
-                <View style={{ ...pill, flexDirection: "row", alignItems: "center", gap: 5 }}>
-                  <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4,
-                    backgroundColor: r.state === "accepted" ? c.statusSuccess
-                      : r.state === "rejected" ? c.statusDanger
-                      : r.state === "review" ? c.statusWarning
-                      : r.state === "working" ? c.accent : c.foregroundMuted,
-                  }} />
-                  <Text style={metadata}>{runState[r.state]}</Text>
-                </View>
-              </View>
-              <Text selectable style={metadata}>{r.id}</Text>
-              {!r.deliveries.length && line("모델 선택 기록 없음")}
-              {r.deliveries.map(job => {
-                const selected = job.model_selection ?? (job.kind === "verify" ? r.snapshot.review_selection : r.snapshot.model_selection);
-                const proof = job.model_evidence;
-                if (job.kind === "reconnect") return null;
-                return <View key={job.id} style={{ gap: 4 }}>
-                  {job.previous_attempts?.map(attempt => <View key={attempt.message_id}>{line("이전 배정 · " + attempt.selection.selected + " · " + attempt.selection.selector + " · " + attempt.selection.reason + " · " + attempt.error)}</View>)}
-                  {line(selected ? selected.cell + " · 기본 " + selected.default + " · 선택 " + selected.selected : "모델 선택 기록 없음")}
-                  {selected && line(selected.selector + " · " + selected.reason + " · 카드 v" + selected.task_revision + " / 설정 v" + selected.policy_revision)}
-                  {line(proof ? "요청 " + proof.requested + " · " + (proof.level === "turn" ? "실제 턴" : "세션 설정") + " " +
-                    (proof.confirmed ?? "미확인") + " · " + proof.observed_at + " · " + proof.agent_id + (proof.turn_id ? " · 턴 " + proof.turn_id : "") + " · 메시지 " + proof.message_id : "호스트 확인 기록 없음")}
-                  {job.phase === "blocked" && line("설정을 수정한 뒤 담당 배정자가 run.replaceModel로 새 선택과 이유를 지정하세요.")}
-                </View>;
-              })}
-              {r.agent_id &&
-                button("담당 대화 열기", () => openChat(r.agent_id!))}
-              {[r.result, r.evidence, r.review_note]
-                .filter(Boolean)
-                .map((v, i) => (
-                  <View key={i}>{line(v!)}</View>
-                ))}
+              {heading((runMode[r.mode] ?? r.mode) + " · " + (runState[r.state] ?? "종료"))}
+              <Text selectable style={metadata}>{new Date(r.created_at).toLocaleString("ko-KR")}</Text>
+              {[r.result, r.evidence, r.review_note].filter(Boolean).map((v, i) => <View key={i}>{line(v!)}</View>)}
               {r.links.map(resource)}
-              {button(
-                expandedRun === r.id ? "명세 접기" : "당시 명세 보기",
-                () => setExpandedRun(expandedRun === r.id ? "" : r.id),
-              )}
-              {expandedRun === r.id &&
-                <View style={{ ...box, minWidth: 0, backgroundColor: c.surface1 }}>
-                  {line(JSON.stringify(r.snapshot, null, 2))}
-                </View>}
-              {r.deliveries.some((j) => j.error) && (
-                <>
-                  {line(
-                    r.deliveries
-                      .map((j) => j.error)
-                      .filter(Boolean)
-                      .join("\n"),
-                  )}
-                  {button(
-                    "같은 실행 재연결",
-                    () =>
-                      void act(async () => {
-                        await call({ op: "run.resume", args: { id: r.id } });
-                      }),
-                  )}
-                </>
-              )}
+              {r.agent_id && button("담당 대화 열기", () => openChat(r.agent_id!), { key: "chat:" + r.id })}
             </View>
           ))}
+          {(t.flow || sections.history) && t.questions.length > 0 && <View style={detailCard}>
+            {heading("질문과 답변")}
+            {t.questions.map((item) => <View key={item.id} style={{ gap: 3 }}>
+              {line(item.question, true)}
+              {line(item.answer === null ? "답변 대기 · 내 결정에서 답하세요." : "답변 · " + item.answer + (item.context.reason ? "\n사유 · " + item.context.reason : ""))}
+            </View>)}
+          </View>}
           {deleteControl("카드", t, async () => {
             await call({
               op: "task.delete",
@@ -1472,7 +1174,6 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 <View style={detailCard}>
                   {heading("상위 카드")}
                   {button(parent.title, () => openCard(parent.id), { maxLines: 2 })}
-                  {batchAvailable && button("나머지 일괄 위임", () => start("batch", parent, parent.revision))}
                   {heading("상위 목표")}
                   {[parent.why, parent.what].filter(Boolean).map((goal, index) => <View key={index}>{line(goal)}</View>)}
                   {!parent.why && !parent.what && line(parent.instruction || "—")}
@@ -1481,7 +1182,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 {parent.children.length > 0 && heading("하위 작업")}
                 {parent.children.filter((ch) => ch.status !== "done").map(childButton)}
                 {parent.children.some((ch) => ch.status === "done") &&
-                  completedToggle(parent.id, "인수된 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
+                  completedToggle(parent.id, "완료한 하위 카드", parent.children.filter((ch) => ch.status === "done").length)}
                 {expandedCompleted.has(parent.id) && parent.children.filter((ch) => ch.status === "done").map(childButton)}
               </ReadingScroll>
             )}
