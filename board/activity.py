@@ -37,6 +37,7 @@ def visible_roots(s, project_ids, period):
             UNION ALL SELECT r.task_id, r.reviewed_at FROM runs r JOIN selected t ON t.id=r.task_id
             UNION ALL SELECT r.task_id, c.completed_at FROM completion_reviews c
                       JOIN runs r ON r.id=c.run_id JOIN selected t ON t.id=r.task_id
+            UNION ALL SELECT r.task_id, r.created_at FROM task_reports r JOIN selected t ON t.id=r.task_id
             UNION ALL SELECT json_extract(context,'$.task_id'), created_at FROM decisions
             UNION ALL SELECT json_extract(context,'$.task_id'), answered_at FROM decisions
         )

@@ -5,6 +5,7 @@ import sys
 
 from .api import INTEGERS, OPERATIONS, invoke, schema
 from .db import BoardError, dump
+from .sessions import USER_ONLY
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DESCRIPTIONS = {
@@ -35,6 +36,9 @@ DESCRIPTIONS = {
     "task.depend": "Replace the list of predecessor IDs on a card.",
     "task.ready": "Mark a planned card ready for execution.",
     "task.assign": "Reserve a card for a person, or release the reservation.",
+    "task.attach": "Main session: take this card. Pass your own paseo://h/HOST/agent/AGENT address. Starts progress without a PO, grade or model choice.",
+    "task.handoff": "Replace a stopped main session (from_chat_url) with a new one. Check that the old session stopped first. Unfinished questions and answers follow the card.",
+    "task.report": "Main session: add a short report when a playbook step ends, work is blocked, or work ends. step is like '3/11 작업 분할'. A hold in the reply means the user paused this card.",
     "run.start": "Explicitly start or resume planning, manual work, individual delegation or a batch.",
     "run.show": "Read a pinned execution, conversation, results and delivery status.",
     "run.list": "Read this card's execution history.", "run.submit": "Submit the assigned result and evidence.",
@@ -80,10 +84,10 @@ def response(request, s, actor):
         result = {}
     elif method == "tools/list":
         result = {"tools": [{"name": n.replace(".", "_"), "description": DESCRIPTIONS[n],
-                             "inputSchema": schema(n)} for n in OPERATIONS]}
+                             "inputSchema": schema(n)} for n in OPERATIONS if n not in USER_ONLY]}
     elif method == "tools/call":
         name = params.get("name")
-        if not isinstance(name, str) or name.replace("_", ".") not in OPERATIONS:
+        if not isinstance(name, str) or name.replace("_", ".") not in OPERATIONS.keys() - USER_ONLY:
             return error(-32602, "Unknown tool")
         try:
             value = invoke(s, name.replace("_", "."), integers(params.get("arguments", {})), actor=actor)

@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from . import completion, models, po
+from . import completion, models, po, sessions
 from .cards import check_revision, executable, links, text
 from .db import BoardError, dump, now, require, uid
 
@@ -30,6 +30,11 @@ def predecessors(s, task):
     for key in keys:
         row = s.one("""SELECT id,result,evidence,links,review_note FROM runs
                        WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1""", key)
+        # A card takes a main session only after its runs, so the session result is the newer one.
+        before = s.task(key)
+        if before["status"] == "done" and (sessions.used(s, key) or (row is None and sessions.family(s, before))):
+            proofs.append(dict(sessions.proof(s, key), task_id=key))
+            continue
         if s.task(key)["status"] != "done" or row is None:
             return None
         proof = dict(row, task_id=key, links=json.loads(row["links"]))
@@ -125,7 +130,7 @@ def execution_predecessors(s, task):
 def task_detail(s, id):
     from .auto_cleanup import summary
     task = s.detail(id)
-    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id))
+    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id) or sessions.family(s, task))
     if allowed:
         try:
             execution_predecessors(s, task)
@@ -136,8 +141,10 @@ def task_detail(s, id):
     retry_wait = (task["owner"] == "batch" and task["status"] == "ready" and
                   any(run["state"] == "rejected" and run["batch_id"] for run in task["runs"]))
     summaries = po.summaries(s, task["project_id"])
-    task["children"] = [dict(child, assigned_po=summaries[child["id"]]) for child in task["children"]]
-    return dict(task, assigned_po=summaries[id], waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
+    flows = sessions.summaries(s, task["project_id"])
+    task["children"] = [dict(child, assigned_po=summaries[child["id"]], flow=flows.get(child["id"])) for child in task["children"]]
+    return dict(task, assigned_po=summaries[id], flow=sessions.detail(s, task, flows.get(id)),
+                session_family=sessions.family(s, task), waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
                 cleanup_resources=summary(s, id),
                 completion=completion.details(s, id) if not task["parent_id"] else None)
 
@@ -214,6 +221,7 @@ def start_now(s, task_id, mode, request_id=None, expected_revision=None, *, assi
         if old:
             require(old["intent"] == intent, "다른 요청에 사용한 요청 ID입니다.")
             return reconnect(s, s.run(old["run_id"]))
+    sessions.require_legacy(s, task)
     require(task["status"] != "awaiting", "사용자 판단 대기 중입니다.")
     if mode == "plan":
         row = s.one("SELECT id FROM runs WHERE task_id=? AND mode='plan'", task_id)
@@ -366,7 +374,9 @@ def check_reviewed_revision(s, run, task, reviewed):
 def advance(s, parent_id):
     """Release eligible siblings and gather verified evidence for the user's final decision."""
     children = s.children(parent_id)
-    if not children or s.task(parent_id)["status"] in ("awaiting", "done"):
+    parent = s.task(parent_id)
+    # The user finishes a parent whose children have main sessions. It gets no verification run.
+    if not children or parent["status"] in ("awaiting", "done") or sessions.family(s, parent):
         return
     root = s.active(parent_id)
     if all(c["status"] == "done" for c in children):

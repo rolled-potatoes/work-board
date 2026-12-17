@@ -6,8 +6,6 @@ import { decisionDestination } from "../shared/decision-inbox";
 import { openPoChat } from "./po-chat";
 import { focusBoardControl } from "./web";
 
-const label = "담당 PO 대화 열기";
-
 export function PoButton({ task, colors, navigation, restoreFocus, remember }: {
   task: Card;
   colors: PluginScreenProps["theme"]["colors"];
@@ -21,7 +19,10 @@ export function PoButton({ task, colors, navigation, restoreFocus, remember }: {
   const [pending, setPending] = useState(false);
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState("");
-  const po = task.assigned_po;
+  const session = task.flow?.session;
+  const noun = task.flow ? "메인 세션" : "PO 대화";
+  const label = task.flow ? "메인 세션 열기" : "담당 PO 대화 열기";
+  const po = session ? { status: "recorded" as const, chat_url: session.chat_url, agent_id: null } : task.assigned_po;
   useEffect(() => {
     mounted.current = true;
     if (restoreFocus()) focusBoardControl(button.current);
@@ -36,7 +37,7 @@ export function PoButton({ task, colors, navigation, restoreFocus, remember }: {
     try {
       if (po?.status !== "recorded") return;
       const destination = decisionDestination(po.chat_url);
-      if (!destination) throw new Error("저장된 PO 대화 주소 형식이 올바르지 않습니다.");
+      if (!destination) throw new Error(`저장된 ${noun} 주소 형식이 올바르지 않습니다.`);
       if (po.agent_id && po.agent_id !== destination.agentId)
         throw new Error("저장된 주소와 PO 대화 ID가 일치하지 않습니다.");
       await openPoChat(destination, navigation, () => {
@@ -64,7 +65,7 @@ export function PoButton({ task, colors, navigation, restoreFocus, remember }: {
         ...(focused ? { outlineColor: colors.accent, outlineStyle: "solid", outlineWidth: 2, outlineOffset: 1 } : {}),
       })}>
       <Text style={{ fontSize: 13, color: available ? colors.foreground : colors.foregroundMuted }}>
-        {pending ? "PO 대화 확인 중…" : label}
+        {pending ? `${noun} 확인 중…` : label}
       </Text>
     </Pressable>
     {!available && <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>

@@ -1,7 +1,7 @@
 """The operation catalog is shared by the CLI, MCP, and both boards."""
 import os
 
-from . import activity, auto_cleanup, cards, cleanup, completion, decisions, deletion, models, po, workflow
+from . import activity, auto_cleanup, cards, cleanup, completion, decisions, deletion, models, po, sessions, workflow
 from .db import BoardError, now, require
 from .integration import FIELDS as TARGET_FIELDS
 
@@ -26,7 +26,8 @@ def restore(s, id):
 def tasks(s, project_id):
     s.project(project_id)
     summaries = po.summaries(s, project_id)
-    return [dict(task, assigned_po=summaries[task["id"]]) for task in s.tasks(project_id)]
+    flows = sessions.summaries(s, project_id)
+    return [dict(task, assigned_po=summaries[task["id"]], flow=flows.get(task["id"])) for task in s.tasks(project_id)]
 
 
 def kanban(s, period, status="active", project_id=""):
@@ -92,6 +93,12 @@ OPERATIONS = {
     "task.depend": (("id", "after"), ("expected_revision",), cards.task_depend),
     "task.assign": (("id", "owner"), (), cards.task_assign),
     "task.ready": (("id",), (), cards.task_ready),
+    "task.attach": (("id", "chat_url"), (), sessions.attach),
+    "task.handoff": (("id", "from_chat_url", "chat_url"), (), sessions.handoff),
+    "task.report": (("id", "chat_url", "playbook", "step", "done", "next"), ("evidence", "remaining"), sessions.report),
+    "task.hold": (("id",), ("reason",), sessions.hold),
+    "task.resume": (("id",), (), sessions.resume),
+    "task.finish": (("id",), (), sessions.finish),
     "run.start": (("task_id", "mode"), ("request_id", "expected_revision", "reviewer"), workflow.start),
     "run.show": (("id",), (), lambda s, id: s.run(id)),
     "run.list": (("task_id",), (), runs),
