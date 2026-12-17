@@ -9,6 +9,7 @@ import {
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
 import { newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
 import { PoButton } from "./po-button";
+import { FlowPanel, FlowSummary, useSessionStates } from "./flow";
 import { focusBoardControl, readLegacyBoardPreferences } from "./web";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import {
@@ -235,6 +236,8 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(resume?.pid ?? ""),
     [cards, setCards] = useState<Card[]>([]);
+  const sessionStates = useSessionStates(cards);
+  const stateOf = (task: Card) => task.flow?.session ? sessionStates[task.flow.session.chat_url] : undefined;
   const [t, setTask] = useState<Detail | null>(null),
     [draft, setDraft] = useState(blank);
   const [parentDetail, setParentDetail] = useState<Detail | null>(null);
@@ -741,7 +744,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const batchAvailable = parent && !archived && !["done","awaiting"].includes(parent.status) && dependenciesDone(parent)
     && (!parentRun || (parentRun.mode === "manual" && parentRun.state === "working"))
     && remaining.length > 0 && remaining.every(executable);
-  const delegateAvailable = t && !archived && !t.children.length && !frozen && !active
+  const delegateAvailable = t && !t.flow && !archived && !t.children.length && !frozen && !active
     && t.owner !== "human" && executable(t) && dependenciesDone(t)
     && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
   const { lanes, childrenByParent, projectTitles, completedByProject } = useMemo(() => {
@@ -797,6 +800,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
     return task?.parent_id ? cards.find((item) => item.id === task.parent_id)?.status : task?.status;
   }
   function poButton(task: Card, placement: "list" | "detail" | "related") {
+    if (task.flow && !task.flow.session) return null;
     const focus = placement + ":" + task.id;
     return <PoButton task={task} colors={c} navigation={navigation}
       restoreFocus={() => {
@@ -840,6 +844,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
           {children.length > 0 && (
             <Text style={metadata}>{"하위 카드 " + children.filter((child) => child.status === "done").length + "/" + children.length + " 인수"}</Text>
           )}
+          <FlowSummary task={task} state={stateOf(task)} colors={c} />
           <Text style={metadata}>카드 상세 열기 ›</Text>
         </DetailPressable>
         <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(task, "list")}</View>
@@ -853,6 +858,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
               })}>
               <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{child.title}</Text>
               <Text style={metadata}>{(child.status === "done" ? "하위 작업 인수" : stages[child.status]) + " · " + gradeLabel(child.grade)}</Text>
+              <FlowSummary task={child} state={stateOf(child)} colors={c} />
             </DetailPressable>
             <View style={{ paddingHorizontal: 11, paddingBottom: 9 }}>{poButton(child, "list")}</View>
           </View>
@@ -1082,6 +1088,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       </>}
       {t && (
         <View style={{ gap: 12 }}>
+          {t.flow && <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
+            heading={heading} line={line} button={button} field={field} act={act}
+            call={(op, args) => call({ op, args })} />}
           <View style={detailCard}>
             {heading(frozen ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
@@ -1206,7 +1215,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 }, "정리를 마쳤습니다."), { tone: "danger" })}
                 {button("취소", () => setCleanup(null))}
               </View>)}
-          {!archived && !frozen && !active && (
+          {!archived && !frozen && !active && !t.flow && (
             <View style={detailCard}>
               {heading("작업 상태와 실행")}
               <View style={row}>

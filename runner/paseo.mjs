@@ -127,7 +127,7 @@ async function exchange(paseo, q) {
     await agent.refresh();
   } else if (q.op === "decision") {
     if (reply.chat_url !== q.chat_url || agent.archivedAt || agent.status === "closed")
-      throw new Error("등록된 기존 PO 대화의 주소와 사용 가능 상태를 확인하세요.");
+      throw new Error("질문을 올린 대화가 닫혔거나 보관됐습니다. 대화의 주소와 상태를 확인하세요.");
     await agent.send(q.prompt, {
       messageId: q.message_id,
       activeTurnBehavior: "queue",
