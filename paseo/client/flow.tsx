@@ -22,8 +22,19 @@ export function useSessionStates(cards: Card[], enabled = true) {
       const entries = await Promise.all(urls.split("\n").map(async (url) => {
         const target = decisionDestination(url);
         if (!target) return [url, "unknown"] as const;
-        const snapshot = await getPaseoClient(target.serverId).agents.ref(target.agentId).refresh().catch(() => null);
-        return [url, sessionState(snapshot?.agent)] as const;
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // A host that never replies must not stop the other cards from updating.
+          const snapshot = await Promise.race([
+            getPaseoClient(target.serverId).agents.ref(target.agentId).refresh(),
+            new Promise<null>((resolve) => { limit = setTimeout(() => resolve(null), 8_000); }),
+          ]);
+          return [url, sessionState(snapshot?.agent)] as const;
+        } catch {
+          return [url, "unknown"] as const;
+        } finally {
+          clearTimeout(limit);
+        }
       }));
       if (!alive) return;
       setStates(Object.fromEntries(entries));

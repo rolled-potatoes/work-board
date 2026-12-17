@@ -45,6 +45,12 @@ install -m 644 "$src"/web/* "$dst/web/"
 install -m 644 "$src/README.md" "$dst/GUIDE.md"
 install -m 755 "$src/workboard" "$dst/workboard"
 [[ -L "$bin" ]] || ln -s "$dst/workboard" "$bin"
+# A delivery worker keeps running the code it started with. Deliveries are stored, so the next
+# command starts a new worker that resends with the same message IDs.
+if pkill -f -- "$dst/workboard worker"; then
+  "$bin" board counts > /dev/null
+  echo "Workboard 전달 워커를 새 판본으로 교체했습니다."
+fi
 echo "Workboard: $bin"
 if (( ! with_paseo )); then exit 0; fi
 

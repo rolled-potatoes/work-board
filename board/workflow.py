@@ -30,7 +30,8 @@ def predecessors(s, task):
     for key in keys:
         row = s.one("""SELECT id,result,evidence,links,review_note FROM runs
                        WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1""", key)
-        if row is None and s.task(key)["status"] == "done" and sessions.used(s, key):
+        # A card takes a main session only after its runs, so the session result is the newer one.
+        if s.task(key)["status"] == "done" and sessions.used(s, key):
             proofs.append(dict(sessions.proof(s, key), task_id=key))
             continue
         if s.task(key)["status"] != "done" or row is None:
@@ -218,7 +219,7 @@ def start_now(s, task_id, mode, request_id=None, expected_revision=None, *, assi
         if old:
             require(old["intent"] == intent, "다른 요청에 사용한 요청 ID입니다.")
             return reconnect(s, s.run(old["run_id"]))
-    sessions.require_legacy(s, task_id)
+    sessions.require_legacy(s, task)
     require(task["status"] != "awaiting", "사용자 판단 대기 중입니다.")
     if mode == "plan":
         row = s.one("SELECT id FROM runs WHERE task_id=? AND mode='plan'", task_id)
@@ -382,7 +383,7 @@ def advance(s, parent_id):
             for child in children:
                 accepted = s.one("""SELECT id FROM runs WHERE task_id=? AND state='accepted'
                                     ORDER BY rowid DESC LIMIT 1""", child["id"])
-                run = s.run(accepted["id"]) if accepted else sessions.proof(s, child["id"])
+                run = s.run(accepted["id"])
                 results.append(f"{child['title']} · {run['result']}")
                 evidence.append(f"{run['id']} · {run['evidence']}\n검증 · {run['review_note']}")
                 urls.extend(run["links"])

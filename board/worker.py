@@ -381,6 +381,11 @@ def deliver_decision(s, id):
         s.db.execute("UPDATE decisions SET delivery='failed',delivery_error='새 결정 요청으로 교체됨' WHERE id=?", (id,))
         return
     request = decisions.request_for(decision)
+    from .sessions import held
+    hold = decision["context"].get("main_session") and held(s, decision["context"]["task_id"])
+    if hold:
+        reason = f"({hold['reason']})" if hold["reason"] else ""
+        request["prompt"] += f"\n사용자가 보류한 카드입니다{reason}. 답변만 기록하고 사용자가 재개할 때까지 작업을 진행하지 마세요."
     owner = s.one("SELECT json_extract(snapshot,'$.executor_home') AS home FROM runs WHERE chat_url=? LIMIT 1",
                   decision["po_chat_url"])
     if owner and owner["home"]:

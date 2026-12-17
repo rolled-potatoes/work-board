@@ -199,16 +199,91 @@ class SessionTest(unittest.TestCase):
         run = self.call("run.start", task_id=second, mode="manual")
         self.assertEqual(run["snapshot"]["predecessors"][0]["evidence"], "확인함")
 
-    def test_parent_collects_a_session_child_with_legacy_children(self):
-        parent = self.card("상위")
+    def test_one_family_uses_one_way_of_working(self):
+        parent = self.card("상위", instruction="수행", acceptance="확인")
         one, two = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘"))
         self.call("task.attach", id=one, chat_url=A)
-        self.report(one, done="하나 완료")
+        for card, mode in ((parent, "batch"), (two, "manual"), (two, "delegate"), (parent, "plan")):
+            with self.assertRaisesRegex(BoardError, "메인 세션"):
+                self.call("run.start", task_id=card, mode=mode)
+        self.call("task.attach", id=two, chat_url=B)
+        self.call("task.attach", id=parent, chat_url=A)
+        with self.assertRaisesRegex(BoardError, "하위 카드"):
+            self.call("task.finish", id=parent)
         self.call("task.finish", id=one)
-        run = self.call("run.start", task_id=two, mode="manual")
-        self.call("run.submit", id=run["id"], result="둘 완료", evidence="확인")
-        self.call("run.review", id=run["id"], decision="accept", note="확인")
-        self.assertIn("하나 완료", self.call("task.show", id=parent)["runs"][0]["result"])
+        self.call("task.delete", id=two)
+        self.ask(parent, "parent")
+        self.assertEqual(self.status(parent), "awaiting")
+        self.assertEqual(self.call("run.list", task_id=parent), [])
+        other = self.card("기존 상위")
+        child = self.card("기존 하위", parent_id=other, instruction="수행", acceptance="확인")
+        sibling = self.card("새 하위", parent_id=other)
+        self.call("run.start", task_id=child, mode="manual")
+        for card in (other, sibling):
+            with self.assertRaisesRegex(BoardError, "기존 실행"):
+                self.call("task.attach", id=card, chat_url=A)
+
+    def test_deleting_the_only_child_keeps_the_parent_session_status(self):
+        parent = self.card("상위")
+        child = self.card("하위", parent_id=parent)
+        self.call("task.attach", id=parent, chat_url=A)
+        self.call("task.delete", id=child)
+        self.assertEqual(self.status(parent), "running")
+
+    def test_questions_from_before_the_session_or_an_older_build_do_not_strand_the_card(self):
+        id = self.card()
+        before = self.ask(id, "before", chat_url=B)
+        self.call("task.attach", id=id, chat_url=A)
+        self.assertEqual(self.status(id), "awaiting")
+        mine = self.ask(id, "mine")
+        self.call("decision.answer", id=mine["id"], choice="가")
+        self.assertEqual(self.status(id), "awaiting")
+        self.call("decision.answer", id=before["id"], choice="가")
+        self.assertEqual(self.status(id), "running")
+        # An older process answers without the new status rule. The next report repairs the card.
+        late = self.ask(id, "late")
+        self.store.db.execute("UPDATE decisions SET answer='가',answer_kind='choice',answered_at='2026-12-17T00:00:00.000+00:00' WHERE id=?", (late["id"],))
+        self.assertEqual(self.status(id), "awaiting")
+        self.report(id)
+        self.assertEqual(self.status(id), "running")
+
+    def test_followers_receive_the_session_result_after_an_older_accepted_run(self):
+        first = self.card(instruction="수행", acceptance="확인")
+        second = self.card("다음", instruction="수행", acceptance="확인")
+        self.call("task.depend", id=second, after=[first])
+        run = self.call("run.start", task_id=first, mode="manual")
+        self.call("run.submit", id=run["id"], result="OLD", evidence="확인")
+        self.call("run.review", id=run["id"], decision="accept", note="확인", kind="result")
+        question = self.call("decision.list")[0]
+        self.call("decision.answer", id=question["id"], choice="수정 요청")
+        self.call("task.attach", id=first, chat_url=A)
+        self.report(first, done="NEW")
+        self.call("task.finish", id=first)
+        started = self.call("run.start", task_id=second, mode="manual")
+        self.assertEqual(started["snapshot"]["predecessors"][0]["result"], "NEW")
+
+    def test_finishing_cancels_undelivered_answers_and_rejects_a_run_from_an_older_build(self):
+        id = self.attached()
+        queued, failed = self.ask(id, "queued"), self.ask(id, "failed")
+        for item in (queued, failed):
+            self.call("decision.answer", id=item["id"], choice="가")
+        self.deliver(failed["id"], error="닫힌 대화")
+        self.store.db.execute("""INSERT INTO runs(id,task_id,mode,state,snapshot,created_at)
+                                 VALUES('old',?,'manual','working','{}','2026-12-17')""", (id,))
+        with self.assertRaisesRegex(BoardError, "기존 실행"):
+            self.call("task.finish", id=id)
+        self.store.db.execute("DELETE FROM runs WHERE id='old'")
+        self.assertIsNone(self.call("task.finish", id=id)["flow"]["delivery_error"])
+        self.assertFalse(pending(self.store))
+        self.assertEqual({d["answer"] for d in self.call("decision.list")}, {"가"})
+
+    def test_an_answer_on_a_held_card_tells_the_session_to_wait(self):
+        id = self.attached()
+        q = self.ask(id)
+        self.call("task.hold", id=id, reason="일정 조정")
+        self.call("decision.answer", id=q["id"], choice="가")
+        self.deliver(q["id"])
+        self.assertIn("보류한 카드입니다(일정 조정)", self.sent[0]["prompt"])
 
     def test_existing_version_8_database_gains_tables_without_a_version_change(self):
         id = self.attached()

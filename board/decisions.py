@@ -105,9 +105,8 @@ def answer(s, id, choice=None, answer=None, reason=None):
     saved = show(s, id)
     from .completion import apply_answer
     apply_answer(s, saved)
-    if saved["context"].get("main_session"):
-        from .sessions import sync_questions
-        sync_questions(s, saved["context"]["task_id"])
+    from .sessions import sync_questions
+    sync_questions(s, saved["context"]["task_id"])
     return saved
 
 
