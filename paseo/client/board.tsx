@@ -241,7 +241,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(resume?.pid ?? ""),
     [cards, setCards] = useState<Card[]>([]);
-  const sessionStates = useSessionStates(cards);
+  const sessionStates = useSessionStates(cards, showing);
   const stateOf = (task: Card) => task.flow?.session ? sessionStates[task.flow.session.chat_url] : undefined;
   const [t, setTask] = useState<Detail | null>(null),
     [draft, setDraft] = useState(blank);
