@@ -63,6 +63,6 @@ def task_delete(s, id, expected_revision=None):
             "후속 카드의 사용자 판단이 끝난 뒤 선행을 변경하세요.")
     root = s.active(parent) if parent else None
     count = _delete_cards(s, "SELECT id FROM tasks WHERE id=:id OR parent_id=:id", id)
-    if parent and not sessions.used(s, parent) and (root or s.task(parent)["status"] == "running"):
+    if parent and not sessions.family(s, s.task(parent)) and (root or s.task(parent)["status"] == "running"):
         _reconcile_parent(s, parent, root)
     return {"id": id, "deleted_cards": count}

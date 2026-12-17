@@ -223,6 +223,57 @@ class SessionTest(unittest.TestCase):
             with self.assertRaisesRegex(BoardError, "기존 실행"):
                 self.call("task.attach", id=card, chat_url=A)
 
+    def accept(self, id, result="기존 결과"):
+        run = self.call("run.start", task_id=id, mode="manual")
+        self.call("run.submit", id=run["id"], result=result, evidence="확인")
+        self.call("run.review", id=run["id"], decision="accept", note="확인")
+
+    def test_parent_of_finished_session_children_can_be_finished_and_followed(self):
+        parent = self.card("상위", instruction="수행", acceptance="확인")
+        follower = self.card("후속", instruction="수행", acceptance="확인")
+        self.call("task.depend", id=follower, after=[parent])
+        one, two, spare = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘", "셋"))
+        # A child accepted the old way leaves no open run, so a session may take its sibling.
+        self.accept(one)
+        self.call("task.attach", id=two, chat_url=A)
+        self.report(two, done="세션 결과")
+        with self.assertRaisesRegex(BoardError, "하위 카드"):
+            self.call("task.finish", id=parent)
+        self.call("task.finish", id=two)
+        self.call("task.delete", id=spare)
+        shown = self.call("task.show", id=parent)
+        self.assertEqual((shown["runs"], shown["can_start_manual"], shown["session_family"]), ([], False, True))
+        self.assertFalse(self.call("task.show", id=follower)["session_family"])
+        self.assertEqual(self.call("task.finish", id=parent)["status"], "done")
+        result = self.call("run.start", task_id=follower, mode="manual")["snapshot"]["predecessors"][0]["result"]
+        self.assertIn("기존 결과", result)
+        self.assertIn("세션 결과", result)
+        with self.assertRaises(BoardError):
+            self.call("task.finish", id=self.card("세션 없는 카드"))
+
+    def test_older_build_run_beside_a_session_child_can_still_be_accepted(self):
+        parent = self.card("상위")
+        one, two = (self.card(t, parent_id=parent, instruction="수행", acceptance="확인") for t in ("하나", "둘"))
+        self.call("task.attach", id=one, chat_url=A)
+        with patch("board.sessions.require_legacy"):
+            run = self.call("run.start", task_id=two, mode="manual")
+        self.call("task.finish", id=one)
+        self.call("run.submit", id=run["id"], result="둘", evidence="확인")
+        self.call("run.review", id=run["id"], decision="accept", note="확인")
+        self.assertEqual(self.call("run.list", task_id=parent), [])
+        self.assertEqual(self.call("task.finish", id=parent)["status"], "done")
+
+    def test_finishing_during_a_failing_send_leaves_no_warning(self):
+        id = self.attached()
+        q = self.ask(id)
+        self.call("decision.answer", id=q["id"], choice="가")
+        def fail():
+            self.call("task.finish", id=id)
+            raise BoardError("닫힌 대화")
+        self.deliver(q["id"], reply=fail)
+        self.assertEqual(self.call("decision.list")[0]["delivery"], "local")
+        self.assertIsNone(self.call("task.show", id=id)["flow"]["delivery_error"])
+
     def test_deleting_the_only_child_keeps_the_parent_session_status(self):
         parent = self.card("상위")
         child = self.card("하위", parent_id=parent)

@@ -55,8 +55,12 @@ def root(task):
     return {"root": task["parent_id"] or task["id"]}
 
 
+def family(s, task):
+    return bool(s.db.execute(f"SELECT 1 FROM task_sessions WHERE task_id IN ({FAMILY}) LIMIT 1", root(task)).fetchone())
+
+
 def require_legacy(s, task):
-    require(not s.db.execute(f"SELECT 1 FROM task_sessions WHERE task_id IN ({FAMILY}) LIMIT 1", root(task)).fetchone(),
+    require(not family(s, task),
             "메인 세션이 맡은 카드이거나 상위·하위 카드에 메인 세션이 있습니다. 기존 실행 방식과 함께 쓸 수 없습니다.")
 
 
@@ -164,12 +168,14 @@ def unanswered(s, task_id):
 
 def finish(s, id):
     task = s.task(id)
-    require(used(s, id), "메인 세션이 맡은 카드를 지정하세요.")
+    children = s.children(id)
+    # A parent needs no session of its own when sessions did the work in its children.
+    require(used(s, id) or (children and family(s, task)), "메인 세션이 맡은 카드를 지정하세요.")
     if task["status"] == "done":
         return result(s, id)
     require(not held(s, id), "보류한 카드입니다. 먼저 재개하세요.")
     require(not unanswered(s, id), "답하지 않은 질문이 있습니다. 내 결정에서 먼저 답하세요.")
-    require(all(child["status"] == "done" for child in s.children(id)), "하위 카드를 먼저 완료하세요.")
+    require(all(child["status"] == "done" for child in children), "하위 카드를 먼저 완료하세요.")
     require(not s.active(id), "이 카드에 기존 실행이 있습니다. 먼저 마무리하세요.")
     s.db.execute("UPDATE task_sessions SET ended_at=? WHERE task_id=? AND ended_at IS NULL", (now(), id))
     # The work is over, so an answer still on its way has no session to continue.
@@ -193,9 +199,16 @@ def sync_questions(s, task_id):
 
 
 def proof(s, task_id):
-    """What a finished session card hands to cards that depend on it."""
+    """What a finished session card, or a parent of session cards, hands to cards that depend on it."""
     if not used(s, task_id):
-        return None
+        results = []
+        for child in s.children(task_id):
+            run = None if used(s, child["id"]) else s.one(
+                "SELECT result,evidence FROM runs WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1", child["id"])
+            results.append((child["title"], run or proof(s, child["id"])))
+        return {"id": None, "result": "\n".join(f"{title} · {item['result']}" for title, item in results),
+                "evidence": "\n".join(f"{title} · {item['evidence']}" for title, item in results),
+                "links": [], "review_note": "사용자가 완료했습니다."}
     last = latest(s, task_id) or {}
     return {"id": last.get("id"), "result": last.get("done", ""), "evidence": last.get("evidence", ""),
             "links": [], "review_note": "사용자가 완료했습니다."}

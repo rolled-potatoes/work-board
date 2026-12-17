@@ -395,11 +395,12 @@ def deliver_decision(s, id):
         require(reply.get("chat_url") == request["chat_url"] and reply.get("delivered") is True,
                 "기존 PO 대화의 전달 확인을 받지 못했습니다.")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error=? WHERE id=? AND po_chat_url=?",
+        s.db.execute("UPDATE decisions SET delivery='failed',delivery_error=? WHERE id=? AND po_chat_url=? AND delivery='queued'",
                      (str(e)[:1500], id, request["chat_url"]))
         return
     # A handoff during this send readdresses the answer, which then stays queued for the new session.
-    s.db.execute("UPDATE decisions SET delivery='delivered',delivered_at=? WHERE id=? AND po_chat_url=?",
+    # Finishing the card during this send cancels it.
+    s.db.execute("UPDATE decisions SET delivery='delivered',delivered_at=? WHERE id=? AND po_chat_url=? AND delivery='queued'",
                  (now(), id, request["chat_url"]))
 
 

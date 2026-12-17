@@ -151,6 +151,8 @@ const cleanupResource = z.object({
 });
 export const detail = card.extend({
   flow: flowDetail.nullish(),
+  // A main session works this card, its parent or a child, so legacy execution is unavailable.
+  session_family: z.boolean().default(false),
   cleanup_resources: cleanupResource.array().default([]),
   waiting_for_model: z.boolean().optional(),
   can_cleanup: z.boolean().optional(),

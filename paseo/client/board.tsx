@@ -741,10 +741,10 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const dependenciesDone = (card: Card) => card.after.every((id) => cards.some((v) => v.id === id && v.status === "done"));
   const executable = (card: Card) => Boolean(card.instruction && card.acceptance);
   const remaining = parent?.children.filter((v) => ["todo", "planning", "ready"].includes(v.status) && !["human", "individual"].includes(v.owner ?? "")) ?? [];
-  const batchAvailable = parent && !archived && !["done","awaiting"].includes(parent.status) && dependenciesDone(parent)
+  const batchAvailable = parent && !parent.session_family && !archived && !["done","awaiting"].includes(parent.status) && dependenciesDone(parent)
     && (!parentRun || (parentRun.mode === "manual" && parentRun.state === "working"))
     && remaining.length > 0 && remaining.every(executable);
-  const delegateAvailable = t && !t.flow && !archived && !t.children.length && !frozen && !active
+  const delegateAvailable = t && !t.session_family && !archived && !t.children.length && !frozen && !active
     && t.owner !== "human" && executable(t) && dependenciesDone(t)
     && (!t.parent_id || (parent && dependenciesDone(parent) && (parentRun?.mode !== "batch" || t.owner === "individual")));
   const { lanes, childrenByParent, projectTitles, completedByProject } = useMemo(() => {
@@ -1091,6 +1091,13 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
           {t.flow && <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
             heading={heading} line={line} button={button} field={field} act={act}
             call={(op, args) => call({ op, args })} />}
+          {!t.flow && t.session_family && !frozen && t.children.length > 0 && <View style={detailCard}>
+            {heading("진행 상황")}
+            {t.children.every((child) => child.status === "done") ? <>
+              {line("하위 카드를 모두 완료했습니다. 전체 결과를 확인한 뒤 완료하세요.")}
+              {button("완료", () => void act(async () => { await call({ op: "task.finish", args: { id: t.id } }); }, "완료했습니다."), { tone: "primary" })}
+            </> : line("메인 세션이 하위 카드를 맡고 있습니다. 하위 카드를 모두 완료하면 이 카드를 완료할 수 있습니다.")}
+          </View>}
           <View style={detailCard}>
             {heading(frozen ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
@@ -1215,7 +1222,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 }, "정리를 마쳤습니다."), { tone: "danger" })}
                 {button("취소", () => setCleanup(null))}
               </View>)}
-          {!archived && !frozen && !active && !t.flow && (
+          {!archived && !frozen && !active && !t.session_family && (
             <View style={detailCard}>
               {heading("작업 상태와 실행")}
               <View style={row}>

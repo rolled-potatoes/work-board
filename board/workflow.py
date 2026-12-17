@@ -31,7 +31,8 @@ def predecessors(s, task):
         row = s.one("""SELECT id,result,evidence,links,review_note FROM runs
                        WHERE task_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1""", key)
         # A card takes a main session only after its runs, so the session result is the newer one.
-        if s.task(key)["status"] == "done" and sessions.used(s, key):
+        before = s.task(key)
+        if before["status"] == "done" and (sessions.used(s, key) or (row is None and sessions.family(s, before))):
             proofs.append(dict(sessions.proof(s, key), task_id=key))
             continue
         if s.task(key)["status"] != "done" or row is None:
@@ -129,7 +130,7 @@ def execution_predecessors(s, task):
 def task_detail(s, id):
     from .auto_cleanup import summary
     task = s.detail(id)
-    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id) or sessions.used(s, id))
+    allowed = not (s.project(task["project_id"])["archived_at"] or task["status"] in ("awaiting", "done") or s.active(id) or sessions.family(s, task))
     if allowed:
         try:
             execution_predecessors(s, task)
@@ -142,7 +143,8 @@ def task_detail(s, id):
     summaries = po.summaries(s, task["project_id"])
     flows = sessions.summaries(s, task["project_id"])
     task["children"] = [dict(child, assigned_po=summaries[child["id"]], flow=flows.get(child["id"])) for child in task["children"]]
-    return dict(task, assigned_po=summaries[id], flow=sessions.detail(s, task, flows.get(id)), waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
+    return dict(task, assigned_po=summaries[id], flow=sessions.detail(s, task, flows.get(id)),
+                session_family=sessions.family(s, task), waiting_for_model=retry_wait, can_start_manual=allowed, can_cleanup=s.can_cleanup(task),
                 cleanup_resources=summary(s, id),
                 completion=completion.details(s, id) if not task["parent_id"] else None)
 
@@ -372,7 +374,9 @@ def check_reviewed_revision(s, run, task, reviewed):
 def advance(s, parent_id):
     """Release eligible siblings and gather verified evidence for the user's final decision."""
     children = s.children(parent_id)
-    if not children or s.task(parent_id)["status"] in ("awaiting", "done"):
+    parent = s.task(parent_id)
+    # The user finishes a parent whose children have main sessions. It gets no verification run.
+    if not children or parent["status"] in ("awaiting", "done") or sessions.family(s, parent):
         return
     root = s.active(parent_id)
     if all(c["status"] == "done" for c in children):
