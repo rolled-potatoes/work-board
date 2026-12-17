@@ -35,7 +35,7 @@ def task_detail(s, id):
     flows = sessions.summaries(s, task["project_id"])
     return dict(task, flow=sessions.flow(s, task, flows.get(id)),
                 children=[dict(child, flow=flows.get(child["id"])) for child in s.children(id)],
-                runs=history.runs(s, id), questions=history.questions(s, id))
+                runs=history.runs(s, id), completion=history.completion(s, id), questions=history.questions(s, id))
 
 
 def kanban(s, period, status="active", project_id=""):

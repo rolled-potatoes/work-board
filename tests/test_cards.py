@@ -90,7 +90,11 @@ class CardTest(unittest.TestCase):
         self.store.db.execute("""INSERT INTO decisions(id,request_id,context,question,impact,options,recommendation,po_chat_url,
                                  created_at,answer,answer_kind) VALUES('d','k',?,'완료할까요?','영향','["예"]','권고','','2026','예','choice')""",
                               (dump(context),))
+        self.store.db.execute("""INSERT INTO completion_reviews(run_id,decision_id,proof,pr_urls,completed_at)
+                                 VALUES('r1','d','[{"commit":"abc"}]','["https://example.com/pull/1"]','2026-12-11')""")
         shown = self.call("task.show", id=id)
+        self.assertEqual(shown["completion"], {"completed_at": "2026-12-11", "pr_urls": ["https://example.com/pull/1"],
+                                               "proof": [{"commit": "abc"}]})
         self.assertEqual((shown["runs"][0]["result"], shown["runs"][0]["links"], shown["runs"][0]["review_note"]), ("결과", ["/a"], "검수"))
         self.assertEqual((shown["questions"][0]["answer"], shown["questions"][0]["context"]["reason"]), ("예", "사유"))
         self.assertIsNone(shown["flow"])

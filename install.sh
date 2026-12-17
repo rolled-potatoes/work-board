@@ -39,6 +39,17 @@ if (( verify_only )); then
   echo "PASS workboard"
   exit 0
 fi
+if (( with_paseo )); then
+  # The plugin is registered with the running daemon. Check it before changing any file.
+  paseo daemon status --json | python3 -c '
+import json, os, sys
+status = json.load(sys.stdin)
+if status.get("localDaemon") != "running":
+    sys.exit("로컬 Paseo 데몬을 시작한 뒤 --paseo 설치를 실행하세요.")
+with open(os.path.join(status["home"], "config.json")) as f:
+    if json.load(f).get("pluginsEnabled") is not True:
+        sys.exit("Paseo 설정에서 신뢰 플러그인을 활성화한 뒤 --paseo 설치를 실행하세요.")'
+fi
 # Cards that earlier builds are still executing have no way to continue here. Stop before changing anything.
 python3 - <<'PY'
 import os, pathlib, sqlite3, sys
@@ -46,7 +57,10 @@ base = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".
 path = pathlib.Path(os.environ.get("WORKBOARD_DB") or base / "workboard/board.db").expanduser()
 if path.exists():
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone():
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 8):
+        sys.exit(f"DB 판본 {version}은 바로 올릴 수 없습니다. 커밋 57333af를 설치해 한 번 연 뒤 다시 실행하세요.")
+    if version:
         rows = db.execute("""SELECT DISTINCT t.id, json_extract(t.body,'$.title') FROM runs r JOIN tasks t ON t.id=r.task_id
                              WHERE t.status!='done' AND (r.mode='plan' OR r.state IN ('queued','working','review'))""").fetchall()
         if rows:
@@ -55,12 +69,19 @@ if path.exists():
                 print(f"- {row[1]} ({row[0]})", file=sys.stderr)
             sys.exit(1)
 PY
+# Copy first and swap last, so a failed copy leaves the previous installation working.
 # Files of earlier builds must not stay beside the new ones. The database lives elsewhere.
-rm -rf "$dst/board" "$dst/web"
-mkdir -p "$dst/board" "$(dirname "$bin")"
-install -m 644 "$src"/board/*.py "$dst/board/"
-install -m 644 "$src/README.md" "$dst/GUIDE.md"
-install -m 755 "$src/workboard" "$dst/workboard"
+mkdir -p "$dst" "$(dirname "$bin")"
+staged="$(mktemp -d "$dst/.install.XXXXXX")"
+trap 'rm -rf "$staged"' EXIT
+mkdir "$staged/board"
+install -m 644 "$src"/board/*.py "$staged/board/"
+install -m 644 "$src/README.md" "$staged/GUIDE.md"
+install -m 755 "$src/workboard" "$staged/workboard"
+[[ ! -d "$dst/board" ]] || mv "$dst/board" "$staged/previous"
+mv "$staged/board" "$dst/board"
+mv -f "$staged/GUIDE.md" "$staged/workboard" "$dst/"
+rm -rf "$dst/web"
 [[ -L "$bin" ]] || ln -s "$dst/workboard" "$bin"
 # A delivery worker keeps running the code it started with. Answers are stored, so the next
 # command starts a new worker that resends with the same message IDs.
@@ -68,17 +89,12 @@ if pkill -f -- "$dst/workboard worker"; then
   "$bin" board counts > /dev/null
   echo "Workboard 전달 워커를 새 판본으로 교체했습니다."
 fi
+if pgrep -f -- "$dst/workboard mcp" > /dev/null; then
+  echo "열려 있는 세션의 보드 도구는 이전 판본으로 동작합니다. 새 판본은 새 세션부터 적용됩니다."
+fi
 echo "Workboard: $bin"
 if (( ! with_paseo )); then exit 0; fi
 
-# Read the selected local daemon's global switch before changing its plugin catalog.
-daemon_home="$(paseo daemon status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["home"])')"
-python3 - "$daemon_home/config.json" <<'PY'
-import json,sys
-with open(sys.argv[1]) as f:
-    if json.load(f).get("pluginsEnabled") is not True:
-        sys.exit("Paseo 설정에서 신뢰 플러그인을 활성화한 뒤 --paseo 설치를 실행하세요.")
-PY
 rm -rf "$dst"/runner/*.mjs "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 install -m 644 "$src"/runner/*.mjs "$src"/runner/package*.json "$dst/runner/"

@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -58,9 +59,9 @@ class SurfaceTest(unittest.TestCase):
         self.assertEqual(self.cli("task", "finish", t["id"])["status"], "done")
         self.assertEqual(self.cli("project", "delete", p["id"]), {"id": p["id"], "deleted_cards": 1})
 
-    def install(self, *, check=True):
+    def install(self, *, source=BIN.parent, check=True):
         env = {**self.env, "HOME": str(self.dir)}
-        p = subprocess.run([str(BIN.parent / "install.sh")], env=env, text=True, capture_output=True, timeout=60)
+        p = subprocess.run([str(source / "install.sh")], env=env, text=True, capture_output=True, timeout=60)
         if check:
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return p
@@ -85,7 +86,14 @@ class SurfaceTest(unittest.TestCase):
             db.execute("UPDATE runs SET state='accepted'")
         db.close()
         self.install()
-        self.install()
+        # A copy that fails midway keeps the installed version usable.
+        broken = self.dir / "source"
+        shutil.copytree(BIN.parent, broken, ignore=shutil.ignore_patterns("node_modules", ".git", "__pycache__"))
+        (broken / "README.md").unlink()
+        self.assertNotEqual(self.install(source=broken, check=False).returncode, 0)
+        self.assertIn('"total":', subprocess.run([str(self.dir / ".local/bin/workboard"), "board", "counts"],
+                                                 env=self.env, text=True, capture_output=True).stdout)
+        self.assertEqual([p.name for p in installed.iterdir() if p.name.startswith(".install")], [])
         self.assertFalse((installed / "board/workflow.py").exists())
         self.assertFalse((installed / "web").exists())
         self.assertTrue((installed / "board/sessions.py").exists())

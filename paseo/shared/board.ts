@@ -104,9 +104,12 @@ export const detail = card.extend({
   flow: flowDetail.nullish(),
   children: z.array(card),
   runs: z.array(earlierRun),
+  completion: z.object({
+    completed_at: z.string().nullable(), pr_urls: z.array(z.string()), proof: z.json().nullable(),
+  }).nullable(),
   questions: z.array(z.object({
     id: z.string(), question: z.string(), answer: z.string().nullable(),
-    context: z.object({ reason: z.string().optional() }),
+    context: z.object({ reason: z.string().optional(), superseded_by: z.string().optional() }),
   })),
 });
 export type Card = z.infer<typeof card>;

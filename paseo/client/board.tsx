@@ -1130,6 +1130,12 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
               {r.agent_id && button("담당 대화 열기", () => openChat(r.agent_id!), { key: "chat:" + r.id })}
             </View>
           ))}
+          {sections.history && t.completion && <View style={detailCard}>
+            {heading("완료 확인 기록")}
+            {t.completion.completed_at && line(new Date(t.completion.completed_at).toLocaleString("ko-KR"))}
+            {t.completion.pr_urls.map(resource)}
+            {t.completion.proof !== null && line(JSON.stringify(t.completion.proof, null, 2))}
+          </View>}
           {(t.flow || sections.history) && t.questions.length > 0 && <View style={detailCard}>
             {heading("질문과 답변")}
             {t.questions.map((item) => <View key={item.id} style={{ gap: 3 }}>
