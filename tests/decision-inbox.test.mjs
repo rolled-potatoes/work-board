@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { test } from "node:test";
-import { createInbox, decisionDestination, inboxIndicator } from "../paseo/shared/decision-inbox.ts";
+import { createInbox, decisionDestination, inboxIndicator, isPendingQuestion } from "../paseo/shared/decision-inbox.ts";
 import { listPending } from "../paseo/shared/permissions.ts";
 import { watchQuestions } from "../paseo/server/question-watcher.ts";
 
@@ -12,6 +12,13 @@ test("decision address specifies the only destination and must match in full", (
     "paseo://h/host/agent/po?active", "paseo://h/host/agent/po/extra", "paseo://h/host/agent/po\n"]) {
     assert.equal(decisionDestination(bad), undefined);
   }
+});
+
+test("a closed question no longer waits, with or without a recorded answer", () => {
+  const closed = { reason: "채팅에서 답함", at: "2026-12-18T00:00:00.000+00:00" };
+  assert.equal(isPendingQuestion({ answer: null, context: {} }), true);
+  assert.equal(isPendingQuestion({ answer: null, context: { closed } }), false);
+  assert.equal(isPendingQuestion({ answer: "가", context: { closed } }), false);
 });
 
 test("one host snapshot for menu and panel, including partial errors and saved answers", async () => {

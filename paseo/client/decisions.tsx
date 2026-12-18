@@ -15,22 +15,26 @@ const deliveryText = {
   failed: "답변 저장됨 · 전달 실패",
   delivered: "질문을 올린 대화에 전달됨",
 };
+const closeReasons = ["채팅에서 답함", "작업 폐기·불필요"];
+type Op = "decision.answer" | "decision.retry" | "decision.close";
 
 function Question({ item, colors, navigation, save }: {
   item: Decision;
   colors: Colors;
   navigation: PluginScreenProps["navigation"];
-  save: (op: "decision.answer" | "decision.retry", args: Record<string, string>) => Promise<void>;
+  save: (op: Op, args: Record<string, string>) => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState(false);
   const [navigationError, setNavigationError] = useState("");
   const destination = decisionDestination(item.po_chat_url);
   const pending = isPendingQuestion(item);
-  const { detail, review_summary: reviewSummary, superseded_by: replacement, reason: savedReason } = item.context;
+  const { detail, review_summary: reviewSummary, superseded_by: replacement, reason: savedReason, closed } = item.context;
   const [choice, select] = useState("");
   const [input, setInput] = useState("");
-  const [reason, setReason] = useState("");
+  const [closing, setClosing] = useState(false);
+  const [closeReason, setCloseReason] = useState("");
+  const [chatAnswer, setChatAnswer] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
@@ -39,7 +43,7 @@ function Question({ item, colors, navigation, save }: {
     <Text selectable numberOfLines={lines} style={{ color: colors.foreground, fontWeight: bold ? "700" : "400" }}>{value}</Text>
   );
 
-  async function submit(op: "decision.answer" | "decision.retry", args: Record<string, string> = {}) {
+  async function submit(op: Op, args: Record<string, string> = {}) {
     if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
@@ -117,16 +121,25 @@ function Question({ item, colors, navigation, save }: {
         </Pressable>
       ))}
       {replacement && label(item.answer === null ? "미응답 · 새 요청으로 교체됨" : "새 요청으로 교체됨")}
+      {closed && <>
+        {label(item.answer === null ? "답하지 않고 닫음" : "세션에 보내지 않고 닫음", true)}
+        {label("닫은 사유 · " + closed.reason)}
+        {item.delivered_at && label("닫기 전에 시작한 전송이 세션에 도착했습니다.")}
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{new Date(closed.at).toLocaleString("ko-KR")}</Text>
+      </>}
       {item.answer !== null && <>
-        {label("내 답변", true)}
+        {label(closed ? "채팅 등에서 한 답변" : "내 답변", true)}
         {label(item.answer)}
         {savedReason && <>
           {label("결정 사유", true)}
           {label(savedReason)}
         </>}
-        {item.delivery && label(deliveryText[item.delivery])}
+        {!closed && item.delivery && label(deliveryText[item.delivery])}
         {item.delivery_error && label(item.delivery_error)}
-        {!replacement && item.delivery === "failed" && button(busy ? "다시 전달하는 중…" : "다시 전달", () => void submit("decision.retry"), busy)}
+        {!replacement && !closed && (item.delivery === "failed" || item.delivery === "queued") && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {item.delivery === "failed" && button(busy ? "다시 전달하는 중…" : "다시 전달", () => void submit("decision.retry"), busy)}
+          {!closing && button("전달하지 않고 닫기", () => setClosing(true), busy)}
+        </View>}
       </>}
       {pending && (
         <>
@@ -134,9 +147,41 @@ function Question({ item, colors, navigation, save }: {
           <TextInput accessibilityLabel={item.question + " 직접 입력"} multiline value={input} editable={!busy}
             style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }}
             onChangeText={(value) => { setInput(value); select(""); }} />
-          {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice } : { answer: input }),
-            busy || (!choice && !input.trim()), undefined, true)}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice } : { answer: input }),
+              busy || (!choice && !input.trim()), undefined, true)}
+            {!closing && button("답하지 않고 닫기", () => setClosing(true), busy)}
+          </View>
         </>
+      )}
+      {closing && (pending || (!closed && (item.delivery === "failed" || item.delivery === "queued"))) && (
+        <View style={{ gap: 8, backgroundColor: colors.surface1, borderRadius: 8, padding: 12 }}>
+          {label(pending ? "세션에 아무것도 보내지 않고 질문을 닫습니다." : "저장한 답변을 세션에 보내지 않고 닫습니다.", true)}
+          {label("닫는 사유")}
+          <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {closeReasons.map((value) => (
+              <Pressable key={value} accessibilityRole="radio" accessibilityState={{ checked: closeReason === value }}
+                aria-checked={closeReason === value} disabled={busy} onPress={() => setCloseReason(value)}
+                style={{ ...border, borderColor: closeReason === value ? colors.foreground : colors.border, padding: 8 }}>
+                {label((closeReason === value ? "● " : "○ ") + value)}
+              </Pressable>
+            ))}
+          </View>
+          <TextInput accessibilityLabel={item.question + " 닫는 사유"} value={closeReason} editable={!busy}
+            placeholder="직접 입력" placeholderTextColor={colors.foregroundMuted}
+            style={{ ...border, padding: 8, color: colors.foreground }} onChangeText={setCloseReason} />
+          {pending && <>
+            {label("채팅에서 한 답 (선택 · 기록만 하고 세션에 보내지 않음)")}
+            <TextInput accessibilityLabel={item.question + " 채팅에서 한 답"} multiline value={chatAnswer} editable={!busy}
+              style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }} onChangeText={setChatAnswer} />
+          </>}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {button(busy ? "닫는 중…" : "세션에 보내지 않고 닫기", () => void submit("decision.close",
+              { reason: closeReason, ...(pending && chatAnswer.trim() ? { answer: chatAnswer } : {}) }),
+              busy || !closeReason.trim(), undefined, true)}
+            {button("취소", () => setClosing(false), busy)}
+          </View>
+        </View>
       )}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{error}</Text>}
     </View>
@@ -145,7 +190,7 @@ function Question({ item, colors, navigation, save }: {
 
 const tabs = [
   { id: "pending", title: "응답 대기", empty: "응답할 질문이 없습니다" },
-  { id: "completed", title: "응답 완료", empty: "응답 완료 이력이 없습니다" },
+  { id: "completed", title: "응답 완료·닫음", empty: "응답하거나 닫은 질문이 없습니다" },
 ] as const;
 type Tab = typeof tabs[number]["id"];
 
@@ -159,7 +204,7 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
   const scroll = useRef<NativeScrollView>(null);
   const offsets = useRef({ pending: 0, completed: 0 });
   const restoring = useRef(false);
-  const [savedQuestion, setSavedQuestion] = useState<{ id: string; question: string }>();
+  const [savedQuestion, setSavedQuestion] = useState<{ id: string; question: string; message: string }>();
   const focusPending = useRef(false);
 
   useLayoutEffect(() => {
@@ -191,12 +236,13 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
     setTab(next);
   }
 
-  async function save(op: "decision.answer" | "decision.retry", args: Record<string, string>) {
-    if (op === "decision.answer") setSavedQuestion(undefined);
+  async function save(op: Op, args: Record<string, string>) {
+    if (op !== "decision.retry") setSavedQuestion(undefined);
     const saved = userDecision.parse(await call({ op, args }));
-    if (op === "decision.answer") {
+    if (op !== "decision.retry") {
       focusPending.current = activeTab.current === "pending";
-      setSavedQuestion({ id: saved.id, question: saved.question });
+      setSavedQuestion({ id: saved.id, question: saved.question,
+        message: op === "decision.close" ? "세션에 보내지 않고 닫았습니다." : "답변을 저장했습니다." });
     }
     inbox.applyQuestion(saved);
     void inbox.refresh();
@@ -219,7 +265,7 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
       <Text role="status" aria-live="polite" accessibilityLiveRegion="polite"
         numberOfLines={3}
         style={{ color: colors.foreground, paddingHorizontal: 16, paddingBottom: savedQuestion ? 8 : 0 }}>
-        {savedQuestion && <Text key={savedQuestion.id}>답변을 저장했습니다. · {savedQuestion.question}</Text>}
+        {savedQuestion && <Text key={savedQuestion.id}>{savedQuestion.message} · {savedQuestion.question}</Text>}
       </Text>
       {!!questionError && <Text accessibilityRole="alert"
         style={{ color: colors.statusDanger, paddingHorizontal: 16, paddingBottom: 8 }}>{questionError}</Text>}

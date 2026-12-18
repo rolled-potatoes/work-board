@@ -95,7 +95,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
   const reports = all ? flow?.reports ?? [] : flow?.reports.slice(0, 3) ?? [];
   const earlier = flow?.sessions.filter((item) => item.ended_at) ?? [];
-  const waitingAnswers = task.questions.some((item) => item.answer === null && !item.context.superseded_by);
+  const waitingAnswers = task.questions.filter((item) => item.answer === null && !item.context.superseded_by && !item.context.closed).length;
   const waitingChildren = task.children.filter((child) => child.status !== "done").length;
   return <>
     <View style={section}>
@@ -118,13 +118,14 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
           </View>
         </> : asking === "finish" ? <>
           {line("결과를 확인했나요? 완료하면 카드를 더 이상 바꿀 수 없습니다.")}
+          {waitingAnswers > 0 && line(`답하지 않은 질문 ${waitingAnswers}건은 세션에 보내지 않고 닫습니다.`)}
           <View style={row}>
             {button("확인했고 완료합니다", () => run("task.finish", { id: task.id }, "완료했습니다."), { tone: "primary" })}
             {button("취소", () => setAsking(null))}
           </View>
         </> : <View style={row}>
           {flow?.session && button("보류", () => setAsking("hold"))}
-          {button("완료", () => setAsking("finish"), { disabled: waitingAnswers || waitingChildren > 0 })}
+          {button("완료", () => setAsking("finish"), { disabled: waitingChildren > 0 })}
         </View>)}
     </View>
     {flow && <View style={section}>

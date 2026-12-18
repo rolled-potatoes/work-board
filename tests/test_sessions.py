@@ -152,8 +152,6 @@ class SessionTest(unittest.TestCase):
             self.call("task.finish", id=id)
         self.assertIsNone(self.call("task.resume", id=id)["flow"]["hold"])
         q = self.ask(id)
-        with self.assertRaisesRegex(BoardError, "답하지 않은 질문"):
-            self.call("task.finish", id=id)
         self.call("decision.answer", id=q["id"], choice="가")
         done = self.call("task.finish", id=id)
         self.assertEqual((done["status"], done["flow"]["session"]), ("done", None))
@@ -242,6 +240,41 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(self.call("task.finish", id=id)["flow"]["delivery_error"])
         self.assertFalse(pending(self.store))
         self.assertEqual({d["answer"] for d in self.call("decision.list")}, {"가"})
+
+    def test_finishing_or_deleting_closes_open_questions_without_a_message(self):
+        id, gone = self.attached(), self.card("폐기")
+        self.call("task.attach", id=gone, chat_url=B)
+        open_q, answered = self.ask(id, "open"), self.ask(id, "answered")
+        self.call("decision.answer", id=answered["id"], choice="가")
+        self.deliver(answered["id"])
+        left = self.ask(gone, "left", chat_url=B)
+        queued = self.ask(gone, "queued", chat_url=B)
+        self.call("decision.answer", id=queued["id"], choice="가")
+
+        self.assertEqual(self.call("task.finish", id=id)["status"], "done")
+        self.call("task.delete", id=gone)
+        rows = {d["id"]: d for d in self.call("decision.list")}
+        for item, reason in ((open_q, "카드 완료"), (left, "카드 삭제"), (queued, "카드 삭제")):
+            self.assertEqual(rows[item["id"]]["context"]["closed"]["reason"], reason)
+            self.assertIn(rows[item["id"]]["delivery"], (None, "local"))
+        self.assertIsNone(rows[open_q["id"]]["answer"])
+        self.assertEqual(rows[queued["id"]]["answer"], "가")
+        # A delivered answer keeps its record untouched.
+        self.assertNotIn("closed", rows[answered["id"]]["context"])
+        self.assertEqual(rows[answered["id"]]["delivery"], "delivered")
+        self.assertFalse(pending(self.store))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_closing_a_question_moves_the_card_on_without_a_message(self):
+        id = self.attached()
+        q = self.ask(id)
+        self.assertEqual(self.status(id), "awaiting")
+        closed = self.call("decision.close", id=q["id"], reason="채팅에서 답함", answer="가로 진행")
+        self.assertEqual(self.status(id), "running")
+        self.assertEqual((closed["answer"], closed["delivery"]), ("가로 진행", "local"))
+        self.assertFalse(pending(self.store))
+        self.call("task.handoff", id=id, from_chat_url=A, chat_url=B)
+        self.assertFalse(pending(self.store))
 
     def test_an_answer_on_a_held_card_tells_the_session_to_wait(self):
         id = self.attached()

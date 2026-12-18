@@ -145,7 +145,8 @@ def resume(s, id):
 
 def unanswered(s, task_id):
     return s.one("""SELECT COUNT(*) AS n FROM decisions WHERE json_extract(context,'$.task_id')=?
-                    AND answered_at IS NULL AND json_extract(context,'$.superseded_by') IS NULL""", task_id)["n"]
+                    AND answered_at IS NULL AND json_extract(context,'$.superseded_by') IS NULL
+                    AND json_extract(context,'$.closed') IS NULL""", task_id)["n"]
 
 
 def finish(s, id):
@@ -154,10 +155,11 @@ def finish(s, id):
     if task["status"] == "done":
         return result(s, id)
     require(not held(s, id), "보류한 카드입니다. 먼저 재개하세요.")
-    require(not unanswered(s, id), "답하지 않은 질문이 있습니다. 내 결정에서 먼저 답하세요.")
     require(all(child["status"] == "done" for child in s.children(id)), "하위 카드를 먼저 완료하세요.")
     s.db.execute("UPDATE task_sessions SET ended_at=? WHERE task_id=? AND ended_at IS NULL", (now(), id))
-    # The work is over, so an answer still on its way has no session to continue.
+    # The work is over. Open questions close and answers on their way stop, without a message.
+    from .decisions import close_open
+    close_open(s, [id], "카드 완료")
     s.db.execute("""UPDATE decisions SET delivery='local',delivery_error=NULL
                     WHERE json_extract(context,'$.task_id')=? AND delivery IN ('queued','failed')""", (id,))
     s.status(id, "done")

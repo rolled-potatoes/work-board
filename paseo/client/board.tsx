@@ -1140,7 +1140,10 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
             {heading("질문과 답변")}
             {t.questions.map((item) => <View key={item.id} style={{ gap: 3 }}>
               {line(item.question, true)}
-              {line(item.answer === null ? "답변 대기 · 내 결정에서 답하세요." : "답변 · " + item.answer + (item.context.reason ? "\n사유 · " + item.context.reason : ""))}
+              {line((item.answer === null
+                ? item.context.closed ? "답하지 않고 닫음" : "답변 대기 · 내 결정에서 답하세요."
+                : "답변 · " + item.answer + (item.context.reason ? "\n사유 · " + item.context.reason : ""))
+                + (item.context.closed ? "\n닫은 사유 · " + item.context.closed.reason + " (세션에 보내지 않음)" : ""))}
             </View>)}
           </View>}
           {deleteControl("카드", t, async () => {
