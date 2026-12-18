@@ -104,6 +104,59 @@ class DecisionTest(unittest.TestCase):
             self.assertEqual(prompt["task_id"], item["context"]["task_id"])
             self.assertEqual(prompt["question"], item["question"])
 
+    def test_closing_sends_nothing_and_keeps_the_reason_and_time(self):
+        _, a = self.fixture("a")
+        _, b = self.fixture("b")
+        _, c = self.fixture("c")
+        for invalid in ({"reason": "  "}, {"reason": "폐기", "answer": " "}):
+            with self.assertRaises(BoardError):
+                self.call("decision.close", id=a["id"], **invalid)
+        closed = self.call("decision.close", id=a["id"], reason="작업 폐기")
+        self.assertIsNone(closed["answer"])
+        self.assertIsNone(closed["delivery"])
+        self.assertEqual(closed["context"]["closed"]["reason"], "작업 폐기")
+        self.assertTrue(closed["context"]["closed"]["at"])
+        self.assertEqual(self.call("decision.close", id=a["id"], reason="작업 폐기"), closed)
+        for attempt in (lambda: self.call("decision.close", id=a["id"], reason="다른 사유"),
+                        lambda: self.call("decision.answer", id=a["id"], choice="유지"),
+                        lambda: self.call("decision.retry", id=a["id"])):
+            with self.assertRaises(BoardError):
+                attempt()
+
+        # An answer given in the chat is recorded. A matching option counts as a choice.
+        chat = self.call("decision.close", id=b["id"], reason="채팅에서 답함", answer="변경")
+        self.assertEqual((chat["answer"], chat["answer_kind"], chat["delivery"]), ("변경", "choice", "local"))
+        self.assertTrue(chat["answered_at"])
+
+        # An answer that failed to arrive stops being retried. A delivered one cannot be closed.
+        self.call("decision.answer", id=c["id"], answer="다음 주")
+        with patch("board.worker.exchange", side_effect=BoardError("닫힌 대화")):
+            deliver_decision(self.store, c["id"])
+        with self.assertRaises(BoardError):
+            self.call("decision.close", id=c["id"], reason="채팅에서 답함", answer="바뀐 답")
+        stopped = self.call("decision.close", id=c["id"], reason="채팅에서 답함")
+        self.assertEqual((stopped["answer"], stopped["delivery"], stopped["delivery_error"]), ("다음 주", "local", None))
+        self.assertFalse(pending(self.store))
+
+        _, d = self.fixture("d")
+        self.call("decision.answer", id=d["id"], choice="유지")
+        with patch("board.worker.exchange", side_effect=lambda r: {"chat_url": r["chat_url"], "delivered": True, "agent_id": r["agent_id"]}):
+            deliver_decision(self.store, d["id"])
+        with self.assertRaisesRegex(BoardError, "이미 세션에 전달"):
+            self.call("decision.close", id=d["id"], reason="정리")
+
+    def test_a_send_in_flight_is_not_marked_delivered_after_closing(self):
+        _, a = self.fixture("a")
+        self.call("decision.answer", id=a["id"], choice="유지")
+
+        def send(request):
+            self.call("decision.close", id=a["id"], reason="채팅에서 답함")
+            return {"chat_url": request["chat_url"], "delivered": True}
+
+        with patch("board.worker.exchange", side_effect=send):
+            deliver_decision(self.store, a["id"])
+        self.assertEqual(self.call("decision.list")[0]["delivery"], "local")
+
 
 if __name__ == "__main__":
     unittest.main()

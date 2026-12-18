@@ -86,6 +86,7 @@ OPERATIONS = {
     "decision.list": ((), (), decisions.list_all),
     "decision.answer": (("id",), ("choice", "answer"), decisions.answer),
     "decision.retry": (("id",), (), decisions.retry),
+    "decision.close": (("id", "reason"), ("answer",), decisions.close),
 }
 INTEGERS = {"expected_revision"}
 LISTS = {"candidates", "after", "links", "work_paths", "options"}

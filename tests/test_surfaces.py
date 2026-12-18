@@ -39,6 +39,10 @@ class SurfaceTest(unittest.TestCase):
         reply, = self.mcp({"id": 1, "method": "tools/call", "params": {"name": "decision_list"}})
         self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [question])
         self.assertEqual(question["context"]["detail"], detail)
+        closed = self.cli("decision", "close", question["id"], "채팅에서 답함", "--answer", "저장 직후")
+        self.assertEqual((closed["answer"], closed["delivery"]), ("저장 직후", "local"))
+        reply, = self.mcp({"id": 2, "method": "tools/list"})
+        self.assertIn("decision_close", {tool["name"] for tool in reply["result"]["tools"]})
 
     def test_one_session_works_a_card_through_mcp_and_the_user_closes_it(self):
         p = self.cli("project", "create", "한 세션")

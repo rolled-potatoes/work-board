@@ -1,10 +1,12 @@
 """Remove board records in the caller's write transaction. Linked files and chats live elsewhere."""
-from . import cards
+from . import cards, decisions
 
 
 def _delete_cards(s, selection, id):
     # The two callers supply fixed SELECTs. One bound ID covers a subtree or an entire project.
     params = {"id": id}
+    # Questions outlive their cards. Close the open ones so nothing reaches the sessions.
+    decisions.close_open(s, [row[0] for row in s.db.execute(selection, params)], "카드 삭제")
     runs = f"SELECT id FROM runs WHERE task_id IN ({selection})"
     jobs = f"SELECT id FROM jobs WHERE run_id IN ({runs}) OR target_id IN ({runs})"
 

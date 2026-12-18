@@ -4,7 +4,7 @@ import { permissionKey, type Pending } from "./permissions.ts";
 export type Decision = typeof userDecision._output;
 
 export function isPendingQuestion(item: Pick<Decision, "answer" | "context">) {
-  return item.answer === null && !item.context.superseded_by;
+  return item.answer === null && !item.context.superseded_by && !item.context.closed;
 }
 
 export function decisionDestination(url: Decision["po_chat_url"]) {

@@ -30,6 +30,7 @@ export const rpc = defineRpc({
       "decision.list",
       "decision.answer",
       "decision.retry",
+      "decision.close",
     ]),
     args: z.record(
       z.string(),
@@ -109,7 +110,10 @@ export const detail = card.extend({
   }).nullable(),
   questions: z.array(z.object({
     id: z.string(), question: z.string(), answer: z.string().nullable(),
-    context: z.object({ reason: z.string().optional(), superseded_by: z.string().optional() }),
+    context: z.object({
+      reason: z.string().optional(), superseded_by: z.string().optional(),
+      closed: z.object({ reason: z.string(), at: z.string() }).optional(),
+    }),
   })),
 });
 export type Card = z.infer<typeof card>;
@@ -127,6 +131,8 @@ export const userDecision = z.object({
     review_summary: z.string().optional(),
     reason: z.string().optional(),
     detail: z.string().optional(),
+    // Closed without sending anything to the session.
+    closed: z.object({ reason: z.string(), at: z.string() }).optional(),
   }),
   question: z.string(),
   impact: z.string(),

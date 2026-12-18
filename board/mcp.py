@@ -32,6 +32,7 @@ DESCRIPTIONS = {
     "decision.list": "List questions and their saved decisions across the board.",
     "decision.answer": "Save exactly one registered choice or a nonblank answer.",
     "decision.retry": "Resend the saved answer to the session that asked.",
+    "decision.close": "Close a question without sending anything to the session that asked, with a reason such as '채팅에서 답함' or '작업 폐기'. Pass answer to record what the user said in the chat. Also stops an answer that has not reached the session.",
 }
 
 

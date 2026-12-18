@@ -81,6 +81,7 @@ def answer(s, id, choice=None, answer=None):
     if kind == "choice":
         require(value in decision["options"], "등록된 제안을 선택하세요.", "invalid")
     require(not decision["context"].get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
+    require(not decision["context"].get("closed"), "답하지 않고 닫은 질문입니다.")
     if decision["answered_at"]:
         require((kind, value) == (decision["answer_kind"], decision["answer"]), "이미 다른 답변이 저장되어 있습니다.")
         return decision
@@ -97,8 +98,57 @@ def retry(s, id):
     decision = show(s, id)
     require(decision["answered_at"], "답변을 먼저 제출하세요.")
     require(not decision["context"].get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
+    require(not decision["context"].get("closed"), "세션에 보내지 않기로 하고 닫은 질문입니다.")
     s.db.execute("UPDATE decisions SET delivery='queued',delivery_error=NULL WHERE id=? AND delivery='failed'", (id,))
     return show(s, id)
+
+
+def close(s, id, reason, answer=None):
+    """Close a question without sending anything to the session that asked.
+
+    An answer given elsewhere, such as in the chat, can be recorded. An answer saved here
+    that has not reached the session stops being delivered.
+    """
+    decision = show(s, id)
+    reason = text(reason)
+    answer = text(answer) if answer is not None else None
+    context = decision["context"]
+    require(not context.get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
+    if context.get("closed"):
+        require(context["closed"]["reason"] == reason and (answer is None or answer == decision["answer"]),
+                "이미 다른 사유로 닫은 질문입니다.")
+        return decision
+    if decision["answered_at"]:
+        require(answer is None or answer == decision["answer"], "이미 다른 답변이 저장되어 있습니다.")
+        require(decision["delivery"] != "delivered", "이미 세션에 전달한 답변입니다.")
+    _close(s, decision, reason, answer)
+    from .sessions import sync_questions
+    sync_questions(s, context["task_id"])
+    return show(s, id)
+
+
+def _close(s, decision, reason, answer=None):
+    context = dict(decision["context"], closed={"reason": reason, "at": now()})
+    if decision["answered_at"] or answer is None:
+        # A send in flight finishes as 'local' too: the worker only marks rows still queued.
+        s.db.execute("""UPDATE decisions SET context=?,delivery_error=NULL,
+                        delivery=CASE WHEN delivery IN ('queued','failed') THEN 'local' ELSE delivery END
+                        WHERE id=?""", (dump(context), decision["id"]))
+    else:
+        kind = "choice" if answer in decision["options"] else "text"
+        s.db.execute("""UPDATE decisions SET context=?,answer=?,answer_kind=?,answered_at=?,
+                        delivery='local',delivery_error=NULL WHERE id=?""",
+                     (dump(context), answer, kind, now(), decision["id"]))
+
+
+def close_open(s, task_ids, reason):
+    """Close the open questions of cards that are finished or deleted. Nothing is sent."""
+    for task_id in task_ids:
+        for row in s.rows("""SELECT * FROM decisions WHERE json_extract(context,'$.task_id')=?
+                             AND json_extract(context,'$.superseded_by') IS NULL
+                             AND json_extract(context,'$.closed') IS NULL
+                             AND (answered_at IS NULL OR delivery IN ('queued','failed'))""", task_id):
+            _close(s, record(row), reason)
 
 
 def request_for(decision):
