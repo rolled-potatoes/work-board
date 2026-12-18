@@ -142,4 +142,5 @@ export const userDecision = z.object({
   answer: z.string().nullable(),
   delivery: z.enum(["queued", "failed", "delivered", "local"]).nullable(),
   delivery_error: z.string().nullable(),
+  delivered_at: z.string().nullish(),
 });

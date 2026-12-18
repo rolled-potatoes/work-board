@@ -160,6 +160,8 @@ def finish(s, id):
     # The work is over. Open questions close and answers on their way stop, without a message.
     from .decisions import close_open
     close_open(s, [id], "카드 완료")
+    s.db.execute("""UPDATE decisions SET delivery='local',delivery_error=NULL
+                    WHERE json_extract(context,'$.task_id')=? AND delivery IN ('queued','failed')""", (id,))
     s.status(id, "done")
     return result(s, id)
 

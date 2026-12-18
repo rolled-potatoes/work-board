@@ -59,6 +59,9 @@ def exchange(request):
 
 def deliver_decision(s, id):
     decision = decisions.show(s, id)
+    # Closed, finished or deleted after the worker picked it. A send already under way cannot be recalled.
+    if decision["delivery"] != "queued" or decision["context"].get("closed"):
+        return
     if decision["context"].get("superseded_by"):
         s.db.execute("UPDATE decisions SET delivery='failed',delivery_error='새 결정 요청으로 교체됨' WHERE id=?", (id,))
         return
@@ -77,8 +80,13 @@ def deliver_decision(s, id):
         return
     # A handoff during this send readdresses the answer, which then stays queued for the new session.
     # Finishing the card during this send cancels it.
-    s.db.execute("""UPDATE decisions SET delivery='delivered',delivered_at=?
-                    WHERE id=? AND po_chat_url=? AND delivery='queued'""", (now(), id, request["chat_url"]))
+    with s.transaction():
+        sent = s.db.execute("""UPDATE decisions SET delivery='delivered',delivered_at=?
+                               WHERE id=? AND po_chat_url=? AND delivery='queued'""", (now(), id, request["chat_url"])).rowcount
+        if not sent:
+            # Closed while sending: it stays closed, but the record shows the session got it.
+            s.db.execute("""UPDATE decisions SET delivered_at=? WHERE id=? AND delivered_at IS NULL
+                            AND json_extract(context,'$.closed') IS NOT NULL""", (now(), id))
 
 
 def work(s, fd=None):

@@ -115,8 +115,8 @@ def close(s, id, reason, answer=None):
     context = decision["context"]
     require(not context.get("superseded_by"), "새 결정 요청으로 교체되었습니다.")
     if context.get("closed"):
-        require(context["closed"]["reason"] == reason and (answer is None or answer == decision["answer"]),
-                "이미 다른 사유로 닫은 질문입니다.")
+        require(context["closed"]["reason"] == reason, "이미 다른 사유로 닫은 질문입니다.")
+        require(answer is None or answer == decision["answer"], "이미 다른 답변을 기록하고 닫은 질문입니다.")
         return decision
     if decision["answered_at"]:
         require(answer is None or answer == decision["answer"], "이미 다른 답변이 저장되어 있습니다.")

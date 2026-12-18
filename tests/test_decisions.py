@@ -145,6 +145,15 @@ class DecisionTest(unittest.TestCase):
         with self.assertRaisesRegex(BoardError, "이미 세션에 전달"):
             self.call("decision.close", id=d["id"], reason="정리")
 
+    def test_closing_after_the_worker_picked_the_answer_sends_nothing(self):
+        _, a = self.fixture("a")
+        self.call("decision.answer", id=a["id"], choice="유지")
+        self.call("decision.close", id=a["id"], reason="채팅에서 답함")
+        with patch("board.worker.exchange") as send:
+            deliver_decision(self.store, a["id"])
+        send.assert_not_called()
+        self.assertEqual(self.call("decision.list")[0]["delivery"], "local")
+
     def test_a_send_in_flight_is_not_marked_delivered_after_closing(self):
         _, a = self.fixture("a")
         self.call("decision.answer", id=a["id"], choice="유지")
@@ -155,7 +164,15 @@ class DecisionTest(unittest.TestCase):
 
         with patch("board.worker.exchange", side_effect=send):
             deliver_decision(self.store, a["id"])
-        self.assertEqual(self.call("decision.list")[0]["delivery"], "local")
+        row = self.call("decision.list")[0]
+        self.assertEqual(row["delivery"], "local")
+        self.assertTrue(row["delivered_at"])
+
+    def test_deleting_a_project_closes_its_open_questions(self):
+        args, a = self.fixture("a")
+        project = self.call("task.show", id=args["task_id"])["project_id"]
+        self.call("project.delete", id=project)
+        self.assertEqual(self.call("decision.list")[0]["context"]["closed"]["reason"], "카드 삭제")
 
 
 if __name__ == "__main__":

@@ -124,6 +124,7 @@ function Question({ item, colors, navigation, save }: {
       {closed && <>
         {label(item.answer === null ? "답하지 않고 닫음" : "세션에 보내지 않고 닫음", true)}
         {label("닫은 사유 · " + closed.reason)}
+        {item.delivered_at && label("닫기 전에 시작한 전송이 세션에 도착했습니다.")}
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{new Date(closed.at).toLocaleString("ko-KR")}</Text>
       </>}
       {item.answer !== null && <>
@@ -135,8 +136,8 @@ function Question({ item, colors, navigation, save }: {
         </>}
         {!closed && item.delivery && label(deliveryText[item.delivery])}
         {item.delivery_error && label(item.delivery_error)}
-        {!replacement && !closed && item.delivery === "failed" && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {button(busy ? "다시 전달하는 중…" : "다시 전달", () => void submit("decision.retry"), busy)}
+        {!replacement && !closed && (item.delivery === "failed" || item.delivery === "queued") && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {item.delivery === "failed" && button(busy ? "다시 전달하는 중…" : "다시 전달", () => void submit("decision.retry"), busy)}
           {!closing && button("전달하지 않고 닫기", () => setClosing(true), busy)}
         </View>}
       </>}
@@ -153,7 +154,7 @@ function Question({ item, colors, navigation, save }: {
           </View>
         </>
       )}
-      {closing && (pending || item.delivery === "failed") && (
+      {closing && (pending || (!closed && (item.delivery === "failed" || item.delivery === "queued"))) && (
         <View style={{ gap: 8, backgroundColor: colors.surface1, borderRadius: 8, padding: 12 }}>
           {label(pending ? "세션에 아무것도 보내지 않고 질문을 닫습니다." : "저장한 답변을 세션에 보내지 않고 닫습니다.", true)}
           {label("닫는 사유")}
