@@ -43,3 +43,11 @@ test("ended sessions and undelivered answers are flagged while held or finished 
 test("elapsed time is readable", () => {
   assert.deepEqual([0, 5, 60, 1500].map((minutes) => ago(before(minutes), now)), ["방금", "5분 전", "1시간 전", "1일 전"]);
 });
+
+test("a count in the progress view is compared before it is drawn, so 0 never reaches the screen", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../paseo/client/flow.tsx", import.meta.url), "utf8");
+  const counts = [...source.matchAll(/const (\w+) = [^;\n]*\.length;/g)].map((match) => match[1]);
+  assert.ok(counts.includes("waitingAnswers"));
+  for (const name of counts) assert.doesNotMatch(source, new RegExp(`\\{${name} &&`), `${name}가 0이면 화면에 "0"이 그려집니다`);
+});
