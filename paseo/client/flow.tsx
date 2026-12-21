@@ -105,7 +105,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
       {flow?.session && line("메인 세션 · " + stateText[state ?? "unknown"] + " · " + time(flow.session.started_at) + " 시작")}
       <Alerts task={task} state={state} colors={colors} />
       {flow?.delivery_error && line(flow.delivery_error + "\n내 결정에서 다시 전달하거나 새 세션으로 교체하세요. 답변은 보존되어 있습니다.")}
-      {waitingAnswers && line("내 결정에서 세션의 질문에 답하세요.", true)}
+      {waitingAnswers > 0 && line("내 결정에서 세션의 질문에 답하세요.", true)}
       {flow?.hold && line("보류 · " + time(flow.hold.held_at) + (flow.hold.reason ? " · " + flow.hold.reason : ""), true)}
       {task.status !== "done" && (flow?.hold
         ? <View style={row}>{button("재개", () => run("task.resume", { id: task.id }, "재개했습니다."), { tone: "primary" })}</View>
