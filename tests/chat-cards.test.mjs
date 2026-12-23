@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cardScreen, cardsOf, createDrafts, questionScreen, questionsOf } from "../paseo/shared/chat-cards.ts";
+import { workspaceAgentIds } from "../paseo/shared/agent-list.ts";
+import { cardScreen, cardsOf, cardsOfAll, createDrafts, questionScreen, questionsOf } from "../paseo/shared/chat-cards.ts";
 import { chatCard } from "../paseo/shared/board.ts";
 import { cardRequest, takeRequest } from "../paseo/shared/stage-focus.ts";
 
@@ -12,6 +13,29 @@ test("a conversation shows only its own cards, on its own host", () => {
   assert.deepEqual(cardsOf(rows, "one", "x").map((item) => item.task_id), ["a"]);
   assert.deepEqual(cardsOf(rows, "one", "unrelated"), []);
   assert.deepEqual(cardsOf(undefined, "one", "x"), []);
+});
+
+test("a workspace shows each card of its conversations once, in the board's order", () => {
+  const rows = [row("b", "paseo://h/one/agent/y"), row("a", "paseo://h/one/agent/x"), row("b", "paseo://h/one/agent/x"),
+    row("c", "paseo://h/two/agent/x"), row("d", "paseo://h/one/agent/z")];
+  assert.deepEqual(cardsOfAll(rows, "one", ["x", "y"]).map((item) => item.task_id), ["b", "a"]);
+  assert.deepEqual(cardsOfAll(rows, "one", []), []);
+  assert.deepEqual(cardsOfAll(undefined, "one", ["x"]), []);
+});
+
+test("a workspace's conversations are read from every page, archived ones included, without other workspaces", async () => {
+  const agent = (id, workspaceId) => ({ agent: { id, workspaceId } });
+  const asked = [];
+  const list = async (options) => {
+    asked.push(options);
+    return options.page.cursor
+      ? { entries: [agent("y", "w")], pageInfo: { hasMore: false } }
+      : { entries: [agent("x", "w"), agent("other", "v"), agent("none")], pageInfo: { hasMore: true, nextCursor: "2" } };
+  };
+  assert.deepEqual(await workspaceAgentIds({ list }, "w"), ["x", "y"]);
+  assert.deepEqual(asked.map((options) => options.page.cursor), [undefined, "2"]);
+  assert.deepEqual(asked[0].filter, { workspaceId: "w", includeArchived: true, includeBackground: true });
+  await assert.rejects(workspaceAgentIds({ list: async () => ({ entries: [], pageInfo: { hasMore: true } }) }, "w"));
 });
 
 test("questions of a card split into waiting and finished, including replaced and closed ones", () => {

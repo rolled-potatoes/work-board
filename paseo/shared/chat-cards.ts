@@ -17,6 +17,14 @@ export function cardsOf(rows: ChatCard[] | undefined, hostId: string, agentId: s
   return (rows ?? []).filter((row) => row.chat_url === url);
 }
 
+/** Cards of several conversations. A card that moved between them appears once. */
+export function cardsOfAll(rows: ChatCard[] | undefined, hostId: string, agentIds: string[]) {
+  const urls = new Set(agentIds.map((id) => chatUrl(hostId, id)));
+  const cards = new Map<string, ChatCard>();
+  for (const row of rows ?? []) if (urls.has(row.chat_url) && !cards.has(row.task_id)) cards.set(row.task_id, row);
+  return [...cards.values()];
+}
+
 /** Questions follow the card, so an earlier session's conversation also shows what still waits. */
 export function questionsOf(questions: Decision[] | undefined, taskId: string) {
   const items = (questions ?? []).filter((item) => item.context.task_id === taskId);
