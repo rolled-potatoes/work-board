@@ -97,7 +97,7 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({
     id: "board",
     title: "작업 보드",
-    Component: (props) => <Board key={props.host.id} {...props} openModelSettings={() => client.openSettings("models")} />,
+    Component: (props) => <Board key={props.host.id} {...props} openModelSettings={() => client.openSettings("models")} inbox={inboxFor(props.host.id)} />,
   });
   client.addSidebarHeaderItem({
     id: "board",

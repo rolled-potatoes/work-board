@@ -8,7 +8,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
 import { cardRequest, newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
-import { questionScreen } from "../shared/chat-cards";
+import { questionScreen, questionsOf } from "../shared/chat-cards";
+import type { Decision, Inbox } from "../shared/decision-inbox";
+import { Question, savedMessage, useSaveQuestion } from "./decisions";
 import { activeBoards } from "../shared/active-board";
 import { SessionButton } from "./session-button";
 import { FlowPanel, FlowSummary, useSessionStates } from "./flow";
@@ -182,12 +184,14 @@ function DetailPressable({ focusColor, restoreFocus, style, ...props }: Pressabl
   );
 }
 
-export function Board({ theme, layout, navigation, host, params, openScreen, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
-  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openScreen, openModelSettings }} />;
+export function Board({ theme, layout, navigation, host, params, openScreen, openModelSettings, inbox }: PluginScreenProps & { openModelSettings: () => void; inbox: Inbox }) {
+  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openScreen, openModelSettings, inbox }} />;
 }
 
-function HostBoard({ theme, layout, navigation, host, params, openScreen, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host" | "params" | "openScreen"> & { openModelSettings: () => void }) {
+function HostBoard({ theme, layout, navigation, host, params, openScreen, openModelSettings, inbox }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host" | "params" | "openScreen"> & { openModelSettings: () => void; inbox: Inbox }) {
   const call = useRpc(rpc), c = theme.colors;
+  const { questions, questionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
+  const saveQuestion = useSaveQuestion(inbox);
   const settings = useSettings(kanbanSettings);
   const [legacyPreferences] = useState(() => kanbanPreferences.catch(kanbanPreferences.parse({})).parse(readLegacyBoardPreferences(host.id)));
   const defaults = settings.status === "ready" ? legacyPreferences : kanbanPreferences.parse({});
@@ -856,6 +860,106 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
       </View>
     );
   }
+  function decisionPanel(task: Detail) {
+    const { pending, finished } = questionsOf(questions, task.id);
+    // An answer that did not arrive still needs the user.
+    const undelivered = finished.filter((item) => item.delivery === "failed" && !item.context.closed && !item.context.superseded_by);
+    const settled = finished.filter((item) => !undelivered.includes(item));
+    const question = (item: Decision) => (
+      <Question key={item.id} item={item} colors={c} navigation={navigation} currentChat={task.flow?.session?.chat_url}
+        link={openQuestion && { title: "내 결정에서 보기", open: () => openQuestion(item.id) }}
+        save={async (op, args) => {
+          setActionError("");
+          await saveQuestion(op, args);
+          if (op !== "decision.retry") notice(savedMessage(op));
+          reload((n) => n + 1);
+        }} />
+    );
+    return <View style={{ gap: 10 }}>
+      {heading("내 결정" + (pending.length ? " · 답변 대기 " + pending.length + "건" : "")
+        + (undelivered.length ? " · 전달 실패 " + undelivered.length + "건" : ""))}
+      {!!questionError && <Text accessibilityRole="alert" style={{ color: c.statusDanger }}>{questionError}</Text>}
+      {!questions && !questionError && <Text style={metadata}>질문을 불러오는 중…</Text>}
+      {questions && !pending.length && !undelivered.length && <Text style={metadata}>답을 기다리는 결정이 없습니다.</Text>}
+      {pending.map(question)}
+      {undelivered.map(question)}
+      {settled.length > 0 && disclosure("answered", `지난 결정 ${settled.length}건 ${sections.answered ? "접기" : "보기"}`)}
+      {sections.answered && settled.map((item) => <View key={item.id} style={{ ...detailCard, padding: 12, gap: 6 }}>
+        {line(item.question, true)}
+        {line([
+          item.answer !== null ? "답변 · " + item.answer : item.context.closed ? "답하지 않고 닫음" : "새 요청으로 교체됨",
+          item.context.reason && "사유 · " + item.context.reason,
+          item.context.closed && "닫은 사유 · " + item.context.closed.reason + " (세션에 보내지 않음)",
+        ].filter(Boolean).join("\n"))}
+        {openQuestion && button("내 결정에서 보기", () => openQuestion(item.id), { key: "question:" + item.id })}
+      </View>)}
+    </View>;
+  }
+  // Beside its own goal and acceptance on the left, a top-level card's full body opens on request.
+  const bodyFolded = desktop && !t?.parent_id;
+  const editor = t && (
+    <View style={detailCard}>
+      {bodyFolded ? disclosure("body", (frozen ? "저장된 본문" : "본문 편집") + (sections.body ? " 접기" : " 펼치기"))
+        : heading(frozen ? "저장된 본문" : "본문 편집")}
+      {(!bodyFolded || sections.body) && <>
+        {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
+        {!frozen && (
+          <View accessibilityRole="radiogroup" accessibilityLabel="작업 등급" style={{ gap: 6 }}>
+            <Text style={fieldLabel}>작업 등급 선택</Text>
+            <View style={row}>
+              {grades.map((grade) => {
+                const checked = draft.grade === grade;
+                return (
+                  <DetailPressable key={grade} focusColor={c.accent} accessibilityRole="radio" accessibilityLabel={grade || "미지정"}
+                    aria-checked={checked}
+                    accessibilityState={{ checked, disabled: busy }} disabled={busy}
+                    onPress={() => setDraft((current) => ({ ...current, grade }))}
+                    style={({ pressed }) => ({
+                      minHeight: 36, justifyContent: "center", paddingVertical: 6, paddingHorizontal: 10,
+                      borderWidth: 1, borderColor: checked ? c.accent : c.border, borderRadius: 6,
+                      backgroundColor: checked || pressed ? c.surface2 : c.surface0,
+                    })}>
+                    {line((checked ? "✓ " : "") + (grade || "미지정"), checked)}
+                  </DetailPressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+        {!frozen && (
+          <View style={row}>
+            {button(
+              "본문 저장",
+              () =>
+                void act(async () => {
+                  const args = {
+                    ...Object.fromEntries(
+                      Object.keys(names).map((k) => [
+                        k,
+                        draft[k as keyof typeof names],
+                      ]),
+                    ),
+                    id: t.id,
+                    grade: draft.grade,
+                    links: split(draft.links),
+                    expected_revision: revision,
+                  };
+                  await call({ op: "task.edit", args });
+                  editVersion.current = true;
+                }),
+              { tone: "primary" },
+            )}
+            {button("저장된 본문 다시 읽기", () => {
+              setActionError("");
+              notice("");
+              editVersion.current = true;
+              reload((n) => n + 1);
+            })}
+          </View>
+        )}
+      </>}
+    </View>
+  );
   const body = <>
       {!tid && <>
       {line(chosenProject?.title ?? "전체 프로젝트", true)}
@@ -1036,67 +1140,11 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
       </>}
       {t && (
         <View style={{ gap: 12 }}>
+          {!desktop && decisionPanel(t)}
           <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
             heading={heading} line={line} button={button} field={field} act={act}
-            call={(op, args) => call({ op, args })} openQuestion={openQuestion} />
-          <View style={detailCard}>
-            {heading(frozen ? "저장된 본문" : "본문 편집")}
-            {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
-            {!frozen && (
-              <View accessibilityRole="radiogroup" accessibilityLabel="작업 등급" style={{ gap: 6 }}>
-                <Text style={fieldLabel}>작업 등급 선택</Text>
-                <View style={row}>
-                  {grades.map((grade) => {
-                    const checked = draft.grade === grade;
-                    return (
-                      <DetailPressable key={grade} focusColor={c.accent} accessibilityRole="radio" accessibilityLabel={grade || "미지정"}
-                        aria-checked={checked}
-                        accessibilityState={{ checked, disabled: busy }} disabled={busy}
-                        onPress={() => setDraft((current) => ({ ...current, grade }))}
-                        style={({ pressed }) => ({
-                          minHeight: 36, justifyContent: "center", paddingVertical: 6, paddingHorizontal: 10,
-                          borderWidth: 1, borderColor: checked ? c.accent : c.border, borderRadius: 6,
-                          backgroundColor: checked || pressed ? c.surface2 : c.surface0,
-                        })}>
-                        {line((checked ? "✓ " : "") + (grade || "미지정"), checked)}
-                      </DetailPressable>
-                    );
-                  })}
-                </View>
-              </View>
-            )}
-            {!frozen && (
-              <View style={row}>
-                {button(
-                  "본문 저장",
-                  () =>
-                    void act(async () => {
-                      const args = {
-                        ...Object.fromEntries(
-                          Object.keys(names).map((k) => [
-                            k,
-                            draft[k as keyof typeof names],
-                          ]),
-                        ),
-                        id: t.id,
-                        grade: draft.grade,
-                        links: split(draft.links),
-                        expected_revision: revision,
-                      };
-                      await call({ op: "task.edit", args });
-                      editVersion.current = true;
-                    }),
-                  { tone: "primary" },
-                )}
-                {button("저장된 본문 다시 읽기", () => {
-                  setActionError("");
-                  notice("");
-                  editVersion.current = true;
-                  reload((n) => n + 1);
-                })}
-              </View>
-            )}
-          </View>
+            call={(op, args) => call({ op, args })} />
+          {!bodyFolded && editor}
           {!desktop && t.children.length > 0 && <View style={contextPanel}>
             {heading("하위 카드")}
             {t.children.filter((ch) => ch.status !== "done").map(childButton)}
@@ -1136,7 +1184,7 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
               )}
             </View>
           )}
-          {desktop && !t.parent_id && !frozen && (t.spec || t.decisions) && <View style={detailCard}>
+          {desktop && !t.parent_id && (t.spec || t.decisions) && <View style={detailCard}>
             {heading(names.spec)}{line(t.spec || "—")}
             {heading(names.decisions)}{line(t.decisions || "—")}
           </View>}
@@ -1144,7 +1192,8 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
             {heading("저장된 자료·파일")}
             {t.links.map(resource)}
           </View>}
-          {(t.runs.length > 0 || (!t.flow && t.questions.length > 0)) && disclosure("history", "이전 방식의 기록")}
+          {bodyFolded && editor}
+          {t.runs.length > 0 && disclosure("history", "이전 방식의 기록")}
           {sections.history && t.runs.map((r) => (
             <View key={r.id} style={detailCard}>
               {heading((runMode[r.mode] ?? r.mode) + " · " + (runState[r.state] ?? "종료"))}
@@ -1159,17 +1208,6 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
             {t.completion.completed_at && line(new Date(t.completion.completed_at).toLocaleString("ko-KR"))}
             {t.completion.pr_urls.map(resource)}
             {t.completion.proof !== null && line(JSON.stringify(t.completion.proof, null, 2))}
-          </View>}
-          {(t.flow || sections.history) && t.questions.length > 0 && <View style={detailCard}>
-            {heading("질문과 답변")}
-            {t.questions.map((item) => <View key={item.id} style={{ gap: 3 }}>
-              {line(item.question, true)}
-              {line((item.answer === null
-                ? item.context.closed ? "답하지 않고 닫음" : "답변 대기 · 내 결정에서 답하세요."
-                : "답변 · " + item.answer + (item.context.reason ? "\n사유 · " + item.context.reason : ""))
-                + (item.context.closed ? "\n닫은 사유 · " + item.context.closed.reason + " (세션에 보내지 않음)" : ""))}
-              {openQuestion && button("내 결정에서 보기", () => openQuestion(item.id), { key: "question:" + item.id })}
-            </View>)}
           </View>}
           {deleteControl("카드", t, async () => {
             await call({
@@ -1205,6 +1243,7 @@ function HostBoard({ theme, layout, navigation, host, params, openScreen, openMo
           <View key={entry?.parent_id ?? tid} style={{ ...panelSurface, flex: 2, minWidth: 0 }}>
             {parent && (
               <ReadingScroll key={tid} page={page} context style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
+                {t && decisionPanel(t)}
                 <View style={detailCard}>
                   {heading("상위 카드")}
                   {button(parent.title, () => openCard(parent.id), { maxLines: 2 })}
