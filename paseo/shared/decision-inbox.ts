@@ -3,7 +3,7 @@ import { permissionKey, type Pending } from "./permissions.ts";
 
 export type Decision = typeof userDecision._output;
 
-export function isPendingQuestion(item: Pick<Decision, "answer" | "context">) {
+export function isPendingQuestion(item: Pick<Decision, "answer"> & { context: Pick<Decision["context"], "superseded_by" | "closed"> }) {
   return item.answer === null && !item.context.superseded_by && !item.context.closed;
 }
 

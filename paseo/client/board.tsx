@@ -7,7 +7,8 @@ import {
   TextInput,
 } from "@getpaseo/plugin/client/ui";
 import { kanbanPreferences, kanbanSettings } from "../shared/kanban-settings";
-import { newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
+import { cardRequest, newRequestId, pressFold, takeRequest } from "../shared/stage-focus";
+import { questionScreen } from "../shared/chat-cards";
 import { activeBoards } from "../shared/active-board";
 import { SessionButton } from "./session-button";
 import { FlowPanel, FlowSummary, useSessionStates } from "./flow";
@@ -181,11 +182,11 @@ function DetailPressable({ focusColor, restoreFocus, style, ...props }: Pressabl
   );
 }
 
-export function Board({ theme, layout, navigation, host, params, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
-  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openModelSettings }} />;
+export function Board({ theme, layout, navigation, host, params, openScreen, openModelSettings }: PluginScreenProps & { openModelSettings: () => void }) {
+  return <HostBoard key={host.id} {...{ theme, layout, navigation, host, params, openScreen, openModelSettings }} />;
 }
 
-function HostBoard({ theme, layout, navigation, host, params, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host" | "params"> & { openModelSettings: () => void }) {
+function HostBoard({ theme, layout, navigation, host, params, openScreen, openModelSettings }: Pick<PluginScreenProps, "theme" | "layout" | "navigation" | "host" | "params" | "openScreen"> & { openModelSettings: () => void }) {
   const call = useRpc(rpc), c = theme.colors;
   const settings = useSettings(kanbanSettings);
   const [legacyPreferences] = useState(() => kanbanPreferences.catch(kanbanPreferences.parse({})).parse(readLegacyBoardPreferences(host.id)));
@@ -193,7 +194,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const savedHosts = settings.status === "ready" ? settings.values.hosts : {};
   const preferences = savedHosts[host.id] ?? defaults;
   // A stage opened from the sidebar overrides period and folding for this view only; saved settings stay as they are.
-  const [request] = useState(() => takeFocus(host.id, params));
+  // A card's address keeps meaning that card after a reload, unless a saved return state says where the user was.
+  const [request] = useState(() => takeFocus(host.id, params) ?? (boardReturns.has(host.id) ? null : cardRequest(params)));
+  const startCard = request?.kind === "card" ? request : null;
   const instance = useRef(newRequestId());
   // The host can leave earlier board screens mounted; only the visible one reads the board.
   const [registration] = useState(() => activeBoards.mount(host.id, params));
@@ -202,7 +205,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const startFocus = request?.kind === "stage" ? request.stage : null;
   // Returning from a chat keeps the stage view that was open; a title press (home request) does not.
   const [focusStage, setFocusStage] = useState<Stage | null>(() =>
-    startFocus ?? (request?.kind === "home" ? null : boardReturns.get(host.id)?.focusStage ?? null));
+    startFocus ?? (request?.kind === "home" || startCard ? null : boardReturns.get(host.id)?.focusStage ?? null));
   const period: Period = focusStage ? "all" : preferences.period;
   const collapsed = focusStage ? preferences.collapsed.filter((value) => value !== focusStage) : preferences.collapsed;
   const expandedCompleted = new Set(preferences.expandedCompleted);
@@ -219,7 +222,8 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   }
   const [visibleRoots, setVisibleRoots] = useState<Set<string>>(new Set());
   const [resumed] = useState(() => boardReturns.get(host.id));
-  const resume = startFocus ? undefined : resumed;
+  // Coming back to the card the user left restores its reading position too.
+  const resume = startFocus || (startCard && resumed?.page.id !== startCard.card) ? undefined : resumed;
   const [loaded, setLoaded] = useState(false);
   const returnFocus = useRef(resume?.focus);
   useEffect(() => { boardReturns.delete(host.id); }, [host.id]);
@@ -227,7 +231,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const compact = layout.compact || (boardWidth > 0 && boardWidth < 640);
   const boardPadding = compact ? 12 : 22;
   const [stage, setStage] = useState<Stage>(startFocus ?? resume?.stage ?? "todo");
-  const [archived, setArchived] = useState(resume?.archived ?? false);
+  const [archived, setArchived] = useState(resume?.archived ?? startCard?.archived ?? false);
   const [projects, setProjects] = useState<(typeof project._output)[]>([]);
   const [pid, setPid] = useState(resume?.pid ?? ""),
     [cards, setCards] = useState<Card[]>([]);
@@ -276,10 +280,11 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
   const [nonce, reload] = useState(0),
     lock = useRef(false),
     generation = useRef(0);
-  const [page, setPage] = useState(() => resume?.page ?? (startFocus && !layout.compact
+  const [page, setPage] = useState(() => resume?.page ?? (startCard ? visit(startCard.card) : startFocus && !layout.compact
     ? { ...visit(""), x: laneOffset(startFocus, preferences.collapsed.filter((value) => value !== startFocus)) } : visit("")));
   const [sections, setSections] = useState<Record<string, boolean>>(resume?.page.sections ?? {});
   const tid = page.id;
+  const requestedCard = useRef(startCard?.card);
   const trail = useRef<Visit[]>(resume?.trail ?? []);
   const selected = useRef(""),
     editVersion = useRef(false);
@@ -328,7 +333,9 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
           choose("");
         } else if (tid && !d) {
           choose("");
+          if (requestedCard.current === tid) setActionError("카드를 찾을 수 없습니다. 삭제됐거나 프로젝트의 보관 상태가 바뀌었습니다.");
         }
+        if (d) requestedCard.current = undefined;
         if (d && (selected.current !== d.id || editVersion.current)) {
           selected.current = d.id;
           editVersion.current = false;
@@ -411,6 +418,12 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
       setFocusStage(null);
       trail.current = [];
       selectPage(visit(""));
+    } else if (next?.kind === "card") {
+      requestedCard.current = next.card;
+      setFocusStage(null);
+      setArchived(next.archived);
+      setPid("");
+      choose(next.card);
     }
   }, [params.n, params.home]);
   function back() {
@@ -733,17 +746,28 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
         returnFocus.current = undefined;
         return true;
       }}
-      remember={() => {
-        const state = { stage, archived, pid, page: { ...page, sections,
-          focusStage: placement === "list" ? rootStage(task.id) : undefined },
-          trail: [...trail.current], focus, focusStage, from: instance.current };
-        boardReturns.set(host.id, state);
-        for (const listener of returnListeners) listener(host.id, state);
-        return () => {
-          if (boardReturns.get(host.id) === state) boardReturns.delete(host.id);
-        };
-      }} />;
+      remember={() => remember(focus, placement === "list" ? rootStage(task.id) : undefined)} />;
   }
+  // Saves where the user is before another screen opens.
+  function remember(focus: string, listStage?: Stage) {
+    const state = { stage, archived, pid, page: { ...page, sections, focusStage: listStage },
+      trail: [...trail.current], focus, focusStage, from: instance.current };
+    boardReturns.set(host.id, state);
+    for (const listener of returnListeners) listener(host.id, state);
+    return () => {
+      if (boardReturns.get(host.id) === state) boardReturns.delete(host.id);
+    };
+  }
+  // Older apps cannot open a screen from a screen.
+  const openQuestion = typeof openScreen === "function" ? (id: string) => {
+    const cancelReturn = remember("question:" + id);
+    try {
+      openScreen(questionScreen(id));
+    } catch (reason) {
+      cancelReturn();
+      reportError(reason);
+    }
+  } : undefined;
   function boardCard(task: Card) {
     const children = childrenByParent.get(task.id) ?? [];
     return (
@@ -1014,7 +1038,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
         <View style={{ gap: 12 }}>
           <FlowPanel key={t.id} task={t} state={stateOf(t)} colors={c} section={detailCard}
             heading={heading} line={line} button={button} field={field} act={act}
-            call={(op, args) => call({ op, args })} />
+            call={(op, args) => call({ op, args })} openQuestion={openQuestion} />
           <View style={detailCard}>
             {heading(frozen ? "저장된 본문" : "본문 편집")}
             {(Object.keys(names) as (keyof typeof names)[]).map(bodyField)}
@@ -1144,6 +1168,7 @@ function HostBoard({ theme, layout, navigation, host, params, openModelSettings 
                 ? item.context.closed ? "답하지 않고 닫음" : "답변 대기 · 내 결정에서 답하세요."
                 : "답변 · " + item.answer + (item.context.reason ? "\n사유 · " + item.context.reason : ""))
                 + (item.context.closed ? "\n닫은 사유 · " + item.context.closed.reason + " (세션에 보내지 않음)" : ""))}
+              {openQuestion && button("내 결정에서 보기", () => openQuestion(item.id), { key: "question:" + item.id })}
             </View>)}
           </View>}
           {deleteControl("카드", t, async () => {

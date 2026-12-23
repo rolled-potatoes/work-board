@@ -1,9 +1,10 @@
-import { useLayoutEffect, useSyncExternalStore, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore, useRef, useState } from "react";
 import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
 import { decisionDestination, isPendingQuestion, type Inbox } from "../shared/decision-inbox";
+import { cardScreen, drafts, type ChatCards } from "../shared/chat-cards";
 import { Permissions } from "./permissions";
 import { openSessionChat } from "./session-chat";
 
@@ -18,11 +19,29 @@ const deliveryText = {
 const closeReasons = ["채팅에서 답함", "작업 폐기·불필요"];
 type Op = "decision.answer" | "decision.retry" | "decision.close";
 
-function Question({ item, colors, navigation, save }: {
+/** Saves through the shared inbox, so every open view of a question shows the same result. */
+export function useSaveQuestion(inbox: Inbox) {
+  const call = useRpc(rpc);
+  return async (op: Op, args: Record<string, string>) => {
+    const saved = userDecision.parse(await call({ op, args }));
+    if (op !== "decision.retry") drafts.set(saved.id, { choice: "", input: "" });
+    inbox.applyQuestion(saved);
+    void inbox.refresh();
+    return saved;
+  };
+}
+export const savedMessage = (op: Op) => op === "decision.close" ? "세션에 보내지 않고 닫았습니다." : "답변을 저장했습니다.";
+
+export function Question({ item, colors, navigation, save, link, currentChat, marked }: {
   item: Decision;
   colors: Colors;
   navigation: PluginScreenProps["navigation"];
   save: (op: Op, args: Record<string, string>) => Promise<void>;
+  /** Opens the other screen that shows this question. */
+  link?: { title: string; open: () => void };
+  /** The conversation this question is shown beside. */
+  currentChat?: string;
+  marked?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -30,8 +49,7 @@ function Question({ item, colors, navigation, save }: {
   const destination = decisionDestination(item.po_chat_url);
   const pending = isPendingQuestion(item);
   const { detail, review_summary: reviewSummary, superseded_by: replacement, reason: savedReason, closed } = item.context;
-  const [choice, select] = useState("");
-  const [input, setInput] = useState("");
+  const { choice, input } = useSyncExternalStore(drafts.subscribe, () => drafts.get(item.id));
   const [closing, setClosing] = useState(false);
   const [closeReason, setCloseReason] = useState("");
   const [chatAnswer, setChatAnswer] = useState("");
@@ -83,7 +101,7 @@ function Question({ item, colors, navigation, save }: {
   }
 
   return (
-    <View style={{ ...border, backgroundColor: colors.surface0, padding: 14, gap: 8 }}>
+    <View style={{ ...border, ...(marked ? { borderColor: colors.accent } : {}), backgroundColor: colors.surface0, padding: 14, gap: 8 }}>
       <Text selectable style={{ color: colors.foregroundMuted, fontSize: 12 }}>
         {item.context.project_title} / {item.context.task_title}
       </Text>
@@ -96,7 +114,8 @@ function Question({ item, colors, navigation, save }: {
       {label(item.recommendation, false, expanded ? undefined : 3)}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {button(expanded ? "상세 접기" : "상세 보기", () => setExpanded(!expanded), false, expanded)}
-        {destination && button(opening ? "세션 확인 중…" : "질문을 올린 세션 열기", () => void openChat(), opening)}
+        {link && button(link.title, link.open)}
+        {destination && item.po_chat_url !== currentChat && button(opening ? "세션 확인 중…" : "질문을 올린 세션 열기", () => void openChat(), opening)}
       </View>
       {!!navigationError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{navigationError}</Text>}
       {expanded && (detail || !pending || (reviewSummary && reviewSummary !== item.impact)) && <View style={{ gap: 8, backgroundColor: colors.surface1, borderRadius: 8, padding: 12 }}>
@@ -115,7 +134,7 @@ function Question({ item, colors, navigation, save }: {
       </View>}
       {pending && item.options.map((option) => (
         <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: choice === option }}
-          aria-checked={choice === option} disabled={busy} onPress={() => { select(option); setInput(""); }}
+          aria-checked={choice === option} disabled={busy} onPress={() => drafts.set(item.id, { choice: option, input: "" })}
           style={{ ...border, borderColor: choice === option ? colors.foreground : colors.border, padding: 8 }}>
           {label((choice === option ? "● " : "○ ") + option)}
         </Pressable>
@@ -146,7 +165,7 @@ function Question({ item, colors, navigation, save }: {
           {label("직접 입력")}
           <TextInput accessibilityLabel={item.question + " 직접 입력"} multiline value={input} editable={!busy}
             style={{ ...border, padding: 8, minHeight: 52, color: colors.foreground }}
-            onChangeText={(value) => { setInput(value); select(""); }} />
+            onChangeText={(value) => drafts.set(item.id, { choice: "", input: value })} />
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {button(busy ? "답변 저장 중…" : "답변 제출", () => void submit("decision.answer", choice ? { choice } : { answer: input }),
               busy || (!choice && !input.trim()), undefined, true)}
@@ -194,8 +213,9 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]["id"];
 
-export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps & { inbox: Inbox }) {
-  const call = useRpc(rpc);
+export function Decisions({ theme, host, navigation, params, openScreen, inbox, chats }: PluginScreenProps & { inbox: Inbox; chats: ChatCards }) {
+  const saveQuestion = useSaveQuestion(inbox);
+  const cards = useSyncExternalStore(chats.subscribe, chats.snapshot).data;
   const { questions, questionError, permissions, permissionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
   const colors = theme.colors;
   const [tab, setTab] = useState<Tab>("pending");
@@ -223,6 +243,37 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
     }
   }, [savedQuestion]);
 
+  // A question opened from a card or a conversation: show its tab, then bring it into view once.
+  const content = useRef<View>(null);
+  const questionRefs = useRef(new Map<string, View>());
+  const [target, setTarget] = useState<string>();
+  const [marked, setMarked] = useState<string>();
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    setTarget(params.question);
+    setMarked(params.question);
+    setMissing(false);
+  }, [params.question, params.n]);
+  useEffect(() => {
+    if (!target || !questions) return;
+    const item = questions.find(({ id }) => id === target);
+    // A question registered a moment ago arrives with the next read.
+    setMissing(!item);
+    if (!item) return;
+    const wanted: Tab = isPendingQuestion(item) ? "pending" : "completed";
+    if (tab !== wanted) return selectTab(wanted);
+    // Permission requests above the questions settle the layout first.
+    if (!permissions && !permissionError) return;
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+      const node = questionRefs.current.get(target);
+      if (node && content.current) node.measureLayout(content.current, (_x, y) => {
+        scroll.current?.scrollTo({ y: Math.max(0, y), animated: false });
+      });
+      setTarget(undefined);
+    }));
+    return () => cancelAnimationFrame(frame);
+  }, [target, tab, questions, permissions, permissionError]);
+
   function selectTab(next: Tab) {
     if (activeTab.current === next) return;
     // The last web scroll event can arrive after the tab press.
@@ -238,14 +289,11 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
 
   async function save(op: Op, args: Record<string, string>) {
     if (op !== "decision.retry") setSavedQuestion(undefined);
-    const saved = userDecision.parse(await call({ op, args }));
+    const saved = await saveQuestion(op, args);
     if (op !== "decision.retry") {
       focusPending.current = activeTab.current === "pending";
-      setSavedQuestion({ id: saved.id, question: saved.question,
-        message: op === "decision.close" ? "세션에 보내지 않고 닫았습니다." : "답변을 저장했습니다." });
+      setSavedQuestion({ id: saved.id, question: saved.question, message: savedMessage(op) });
     }
-    inbox.applyQuestion(saved);
-    void inbox.refresh();
   }
 
   return (
@@ -269,26 +317,40 @@ export function Decisions({ theme, host, navigation, inbox }: PluginScreenProps 
       </Text>
       {!!questionError && <Text accessibilityRole="alert"
         style={{ color: colors.statusDanger, paddingHorizontal: 16, paddingBottom: 8 }}>{questionError}</Text>}
-      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}
+      {missing && <Text accessibilityRole="alert"
+        style={{ color: colors.statusDanger, paddingHorizontal: 16, paddingBottom: 8 }}>열려던 질문을 찾을 수 없습니다. 카드와 함께 삭제됐을 수 있습니다.</Text>}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}
         scrollEventThrottle={16} onScroll={({ nativeEvent }) => {
           if (!restoring.current) offsets.current[activeTab.current] = nativeEvent.contentOffset.y;
         }}>
-        <Permissions theme={theme} host={host} navigation={navigation}
-          pending={permissions} error={permissionError} inbox={inbox} />
-        {tabs.map(({ id, empty }) => {
-          const items = questions?.filter(item => isPendingQuestion(item) === (id === "pending"));
-          const visible = tab === id;
-          return (
-            <View key={id} nativeID={`decision-panel-${id}`} role="tabpanel"
-              aria-labelledby={`decision-tab-${id}`} aria-hidden={!visible}
-              importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
-              style={{ display: visible ? "flex" : "none", gap: 12 }}>
-              {!items && !questionError && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
-              {items?.length === 0 && <Text style={{ color: colors.foreground }}>{empty}</Text>}
-              {items?.map(item => <Question key={item.id} item={item} colors={colors} navigation={navigation} save={save} />)}
-            </View>
-          );
-        })}
+        <View ref={content} style={{ gap: 12 }}>
+          <Permissions theme={theme} host={host} navigation={navigation}
+            pending={permissions} error={permissionError} inbox={inbox} />
+          {tabs.map(({ id, empty }) => {
+            const items = questions?.filter(item => isPendingQuestion(item) === (id === "pending"));
+            const visible = tab === id;
+            return (
+              <View key={id} nativeID={`decision-panel-${id}`} role="tabpanel"
+                aria-labelledby={`decision-tab-${id}`} aria-hidden={!visible}
+                importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
+                style={{ display: visible ? "flex" : "none", gap: 12 }}>
+                {!items && !questionError && <Text style={{ color: colors.foreground }}>질문을 불러오는 중…</Text>}
+                {items?.length === 0 && <Text style={{ color: colors.foreground }}>{empty}</Text>}
+                {items?.map(item => {
+                  const card = cards?.find(({ task_id }) => task_id === item.context.task_id);
+                  return <View key={item.id} ref={(node) => {
+                    if (node) questionRefs.current.set(item.id, node);
+                    else questionRefs.current.delete(item.id);
+                  }}>
+                    <Question item={item} colors={colors} navigation={navigation} save={save} marked={marked === item.id}
+                      link={card && typeof openScreen === "function"
+                        ? { title: "카드 열기", open: () => openScreen(cardScreen(card.task_id, card.archived)) } : undefined} />
+                  </View>;
+                })}
+              </View>
+            );
+          })}
+        </View>
       </ScrollView>
     </View>
   );

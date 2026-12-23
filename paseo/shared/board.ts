@@ -15,6 +15,7 @@ export const rpc = defineRpc({
       "project.restore",
       "board.kanban",
       "board.counts",
+      "board.chats",
       "board.modelPolicy",
       "board.modelCatalog",
       "board.editModels",
@@ -53,6 +54,18 @@ export const boardCounts = z.object({
     openStages.map((key) => [key, z.number().int().nonnegative()]),
   ) as Record<(typeof openStages)[number], z.ZodNumber>),
   total: z.number().int().nonnegative(),
+});
+// A conversation and a card it belongs to. A conversation can belong to several cards.
+export const chatCard = z.object({
+  chat_url: z.string(),
+  task_id: z.string(),
+  title: z.string(),
+  status: z.enum(["todo", "running", "awaiting", "done"]),
+  project_title: z.string(),
+  archived: z.boolean(),
+  current: z.boolean(),
+  step: z.string().nullable(),
+  next: z.string().nullable(),
 });
 export const pickFolder = defineRpc({
   name: "folder.pick",

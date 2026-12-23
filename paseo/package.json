@@ -7,8 +7,8 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.18.2",
-    "@getpaseo/plugin": "0.18.2",
+    "@getpaseo/client": "0.22.3",
+    "@getpaseo/plugin": "0.22.3",
     "@types/node": "^22.15.0",
     "@types/react": "~19.2.0",
     "react": "19.1.0",

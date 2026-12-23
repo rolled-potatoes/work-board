@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { getPaseoClient } from "@getpaseo/plugin/client";
 import { createInbox, inboxIndicator, type Inbox } from "./shared/decision-inbox";
-import { boardCounts, rpc, userDecision } from "./shared/board";
+import { boardCounts, chatCard, rpc, userDecision } from "./shared/board";
+import { createChatCards, type ChatCards } from "./shared/chat-cards";
 import { createCounts, type CountsStore } from "./shared/board-counts";
 import { listPending } from "./shared/permissions";
 import type {
@@ -13,6 +14,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ModelPolicy } from "./client/model-policy";
 import { Board } from "./client/board";
 import { BoardCounts } from "./client/board-counts";
+import { CardPanel, CardPill, QuestionPill } from "./client/chat-links";
 import { Decisions } from "./client/decisions";
 import { labelDecisionRow } from "./client/web";
 
@@ -80,6 +82,15 @@ export default function contribute(client: PluginClientContext) {
     }
     return store;
   }
+  const chats = new Map<string, ChatCards>();
+  function chatsFor(hostId: string) {
+    let store = chats.get(hostId);
+    if (!store) {
+      store = createChatCards(async () => chatCard.array().parse(await client.rpc(rpc, { op: "board.chats", args: {} })));
+      chats.set(hostId, store);
+    }
+    return store;
+  }
   client.addSettingsScreen({ id: "models", title: "추천 모델 설정", icon: "Settings",
     Component: props => <ModelPolicy key={props.host.id} theme={props.theme} />,
   });
@@ -96,12 +107,31 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({
     id: "decisions",
     title: "내 결정",
-    Component: (props) => <Decisions key={props.host.id} {...props} inbox={inboxFor(props.host.id)} />,
+    Component: (props) => <Decisions key={props.host.id} {...props} inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
   });
   client.addSidebarHeaderItem({
     id: "decisions",
     title: "내 결정",
     Component: props => <DecisionItem {...props} inbox={inboxFor(props.host.id)} />,
   });
+  client.addAgentPanel({
+    id: "card",
+    title: "카드와 결정",
+    icon: "Columns3",
+    locations: ["explorer", "workspace"],
+    minWidth: 340,
+    Component: props => <CardPanel key={props.host.id + props.params.agentId} {...props}
+      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
+  });
+  // Older apps have no pills. The panel and the screens still work there.
+  if (client.addComposerPillItem) {
+    const openPanel = (workspaceId: string, agentId: string) => {
+      client.workspaceLayout(workspaceId).open({ panelId: "card", params: { agentId } }, { placement: { type: "explorer" } });
+    };
+    client.addComposerPillItem({ id: "card", title: "작업 보드 카드",
+      Component: props => <CardPill {...props} chats={chatsFor(props.host.id)} openPanel={openPanel} /> });
+    client.addComposerPillItem({ id: "questions", title: "내 결정",
+      Component: props => <QuestionPill {...props} inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} openPanel={openPanel} /> });
+  }
   return () => {};
 }
