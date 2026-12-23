@@ -74,7 +74,7 @@ export function FlowSummary({ task, state, colors }: { task: Card; state?: Sessi
 
 const time = (value: string) => new Date(value).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function FlowPanel({ task, state, colors, heading, line, button, field, section, act, call, openQuestion }: {
+export function FlowPanel({ task, state, colors, heading, line, button, field, section, act, call }: {
   task: Detail;
   state?: SessionState;
   colors: Colors;
@@ -85,7 +85,6 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   section: object;
   act: (work: () => Promise<void>, success?: string) => Promise<void>;
   call: (op: "task.hold" | "task.resume" | "task.finish", args: Record<string, string>) => Promise<unknown>;
-  openQuestion?: (id: string) => void;
 }) {
   const [reason, setReason] = useState("");
   const [asking, setAsking] = useState<"hold" | "finish" | null>(null);
@@ -94,10 +93,9 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   const run = (op: Parameters<typeof call>[0], args: Record<string, string>, success: string) =>
     void act(async () => { await call(op, args); setReason(""); setAsking(null); }, success);
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
-  const reports = all ? flow?.reports ?? [] : flow?.reports.slice(0, 3) ?? [];
+  const reports = all ? flow?.reports ?? [] : flow?.reports.slice(0, 1) ?? [];
   const earlier = flow?.sessions.filter((item) => item.ended_at) ?? [];
-  const waiting = task.questions.filter(isPendingQuestion);
-  const waitingAnswers = waiting.length;
+  const waitingAnswers = task.questions.filter(isPendingQuestion).length;
   const waitingChildren = task.children.filter((child) => child.status !== "done").length;
   return <>
     <View style={section}>
@@ -107,8 +105,6 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
       {flow?.session && line("메인 세션 · " + stateText[state ?? "unknown"] + " · " + time(flow.session.started_at) + " 시작")}
       <Alerts task={task} state={state} colors={colors} />
       {flow?.delivery_error && line(flow.delivery_error + "\n내 결정에서 다시 전달하거나 새 세션으로 교체하세요. 답변은 보존되어 있습니다.")}
-      {waitingAnswers > 0 && line("내 결정에서 세션의 질문에 답하세요.", true)}
-      {waitingAnswers > 0 && openQuestion && button(`질문 ${waitingAnswers}건에 답하기`, () => openQuestion(waiting[0].id), { tone: "primary" })}
       {flow?.hold && line("보류 · " + time(flow.hold.held_at) + (flow.hold.reason ? " · " + flow.hold.reason : ""), true)}
       {task.status !== "done" && (flow?.hold
         ? <View style={row}>{button("재개", () => run("task.resume", { id: task.id }, "재개했습니다."), { tone: "primary" })}</View>
@@ -142,7 +138,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
         {!!item.remaining && line("남은 문제 · " + item.remaining)}
         {line("다음 · " + item.next)}
       </View>)}
-      {flow.reports.length > 3 && button(all ? "최근 리포트만 보기" : `이전 리포트 ${flow.reports.length - 3}개 보기`, () => setAll(!all))}
+      {flow.reports.length > 1 && button(all ? "최근 리포트만 보기" : `이전 리포트 ${flow.reports.length - 1}개 보기`, () => setAll(!all))}
     </View>}
     {earlier.length > 0 && <View style={section}>
       {heading("이전 메인 세션")}
