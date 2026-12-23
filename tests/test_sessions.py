@@ -123,6 +123,25 @@ class SessionTest(unittest.TestCase):
         # A repeated handoff request keeps the same session.
         self.assertEqual(len(self.call("task.handoff", id=id, from_chat_url=A, chat_url=B)["flow"]["sessions"]), 2)
 
+    def test_every_conversation_of_a_card_leads_to_it_the_current_one_first(self):
+        self.assertEqual(self.call("board.chats"), [])
+        old = self.attached()
+        self.report(old, step="3/11 작업 분할", next="구현")
+        self.call("task.handoff", id=old, from_chat_url=A, chat_url=B)
+        self.call("task.finish", id=old)
+        now = self.card("지금 카드")
+        self.call("task.attach", id=now, chat_url=B)
+        self.ask(now, chat_url=B)
+        self.card("세션 없는 카드")
+        rows = self.call("board.chats")
+        self.assertEqual([(r["chat_url"], r["task_id"], r["current"], r["status"]) for r in rows if r["chat_url"] == B],
+                         [(B, now, True, "awaiting"), (B, old, False, "done")])
+        before, = [r for r in rows if r["chat_url"] == A]
+        self.assertEqual((before["task_id"], before["current"], before["step"], before["next"], before["archived"]),
+                         (old, False, "3/11 작업 분할", "구현", False))
+        self.call("project.archive", id=self.project)
+        self.assertTrue(all(r["archived"] for r in self.call("board.chats")))
+
     def test_answer_in_flight_during_handoff_still_reaches_the_new_session(self):
         id = self.attached()
         q = self.ask(id)

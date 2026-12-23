@@ -11,6 +11,7 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DESCRIPTIONS = {
     "board.kanban": "보드 기간에 해당하는 상위 카드와 상세용 전체 카드 조회",
     "board.counts": "활성 프로젝트의 완료되지 않은 상위 카드를 상태별 개수로 조회",
+    "board.chats": "대화와 그 대화가 속한 카드의 연결을 조회. 현재 메인 세션, 이전 세션, 질문한 세션 포함",
     "board.modelPolicy": "Read the recommended models per grade, default first.",
     "board.modelCatalog": "Read the models and efforts this host supports.",
     "board.editModels": "Save the recommended models of one grade as provider/model@effort, default first.",

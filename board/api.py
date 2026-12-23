@@ -55,10 +55,27 @@ def counts(s):
     return {"stages": stages, "total": sum(stages.values())}
 
 
+def chats(s):
+    """Conversations and the cards they belong to: main sessions, askers and earlier runs."""
+    rows = s.rows("""SELECT c.chat_url, t.id AS task_id, json_extract(t.body,'$.title') AS title, t.status,
+                            p.title AS project_title, p.archived_at IS NOT NULL AS archived,
+                            live.id IS NOT NULL AS current, r.step, r.next
+                     FROM (SELECT chat_url, task_id FROM task_sessions
+                           UNION SELECT po_chat_url, json_extract(context,'$.task_id') FROM decisions
+                           UNION SELECT chat_url, task_id FROM runs) c
+                     JOIN tasks t ON t.id=c.task_id JOIN projects p ON p.id=t.project_id
+                     LEFT JOIN task_sessions live ON live.task_id=t.id AND live.chat_url=c.chat_url AND live.ended_at IS NULL
+                     LEFT JOIN task_reports r ON r.rowid=(SELECT MAX(rowid) FROM task_reports WHERE task_id=t.id)
+                     WHERE c.chat_url!='' ORDER BY current DESC, t.status='done', t.rowid DESC""")
+    return [dict(row, status=EARLIER.get(row["status"], row["status"]), archived=bool(row["archived"]),
+                 current=bool(row["current"])) for row in rows]
+
+
 # Positional parameters, optional parameters, implementation.
 OPERATIONS = {
     "board.kanban": (("period",), ("status", "project_id"), kanban),
     "board.counts": ((), (), counts),
+    "board.chats": ((), (), chats),
     "board.modelPolicy": ((), (), policy.policy),
     "board.modelCatalog": ((), (), policy.host_catalog),
     "board.editModels": (("grade", "candidates", "expected_revision"), (), policy.edit),
@@ -90,7 +107,7 @@ OPERATIONS = {
 }
 INTEGERS = {"expected_revision"}
 LISTS = {"candidates", "after", "links", "work_paths", "options"}
-READS = {"board.kanban", "board.counts", "board.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list"))}
+READS = {"board.kanban", "board.counts", "board.chats", "board.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list"))}
 ENUMS = {"status": ["active", "archived"], "grade": list(cards.GRADES)}
 
 

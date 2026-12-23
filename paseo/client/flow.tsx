@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
 import type { Card, Detail } from "../shared/board";
-import { decisionDestination } from "../shared/decision-inbox";
+import { decisionDestination, isPendingQuestion } from "../shared/decision-inbox";
 import { ago, flowAlerts, sessionState, type SessionState } from "../shared/flow";
 
 type Colors = PluginScreenProps["theme"]["colors"];
@@ -74,7 +74,7 @@ export function FlowSummary({ task, state, colors }: { task: Card; state?: Sessi
 
 const time = (value: string) => new Date(value).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function FlowPanel({ task, state, colors, heading, line, button, field, section, act, call }: {
+export function FlowPanel({ task, state, colors, heading, line, button, field, section, act, call, openQuestion }: {
   task: Detail;
   state?: SessionState;
   colors: Colors;
@@ -85,6 +85,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   section: object;
   act: (work: () => Promise<void>, success?: string) => Promise<void>;
   call: (op: "task.hold" | "task.resume" | "task.finish", args: Record<string, string>) => Promise<unknown>;
+  openQuestion?: (id: string) => void;
 }) {
   const [reason, setReason] = useState("");
   const [asking, setAsking] = useState<"hold" | "finish" | null>(null);
@@ -95,7 +96,8 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
   const row = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
   const reports = all ? flow?.reports ?? [] : flow?.reports.slice(0, 3) ?? [];
   const earlier = flow?.sessions.filter((item) => item.ended_at) ?? [];
-  const waitingAnswers = task.questions.filter((item) => item.answer === null && !item.context.superseded_by && !item.context.closed).length;
+  const waiting = task.questions.filter(isPendingQuestion);
+  const waitingAnswers = waiting.length;
   const waitingChildren = task.children.filter((child) => child.status !== "done").length;
   return <>
     <View style={section}>
@@ -106,6 +108,7 @@ export function FlowPanel({ task, state, colors, heading, line, button, field, s
       <Alerts task={task} state={state} colors={colors} />
       {flow?.delivery_error && line(flow.delivery_error + "\n내 결정에서 다시 전달하거나 새 세션으로 교체하세요. 답변은 보존되어 있습니다.")}
       {waitingAnswers > 0 && line("내 결정에서 세션의 질문에 답하세요.", true)}
+      {waitingAnswers > 0 && openQuestion && button(`질문 ${waitingAnswers}건에 답하기`, () => openQuestion(waiting[0].id), { tone: "primary" })}
       {flow?.hold && line("보류 · " + time(flow.hold.held_at) + (flow.hold.reason ? " · " + flow.hold.reason : ""), true)}
       {task.status !== "done" && (flow?.hold
         ? <View style={row}>{button("재개", () => run("task.resume", { id: task.id }, "재개했습니다."), { tone: "primary" })}</View>
