@@ -1,4 +1,5 @@
 import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
+import { listAgents } from "./agent-list.ts";
 
 export type Permission = PaseoAgent["pendingPermissions"][number];
 type Action = NonNullable<Permission["actions"]>[number];
@@ -52,21 +53,12 @@ export function describe(request: Permission) {
 
 export async function listPending(agents: Agents): Promise<Pending[]> {
   const items = new Map<string, Pending>();
-  const cursors = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const { entries, pageInfo } = await agents.list({ filter: { includeBackground: true }, page: { limit: 100, cursor } });
-    for (const { agent } of entries) {
-      for (const request of agent.pendingPermissions) {
-        const item = { agentId: agent.id, title: agent.title || agent.id, request };
-        items.set(permissionKey(item), item);
-      }
+  for (const agent of await listAgents(agents, { includeBackground: true })) {
+    for (const request of agent.pendingPermissions) {
+      const item = { agentId: agent.id, title: agent.title || agent.id, request };
+      items.set(permissionKey(item), item);
     }
-    if (!pageInfo.hasMore) break;
-    if (!pageInfo.nextCursor || cursors.has(pageInfo.nextCursor)) throw new Error("대화 목록의 다음 페이지를 확인할 수 없습니다.");
-    cursor = pageInfo.nextCursor;
-    cursors.add(cursor);
-  } while (cursor);
+  }
   return Array.from(items.values());
 }
 

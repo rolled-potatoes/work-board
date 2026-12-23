@@ -1,10 +1,13 @@
-import { useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { PluginAgentPanelProps, PluginComposerPillItemProps } from "@getpaseo/plugin/client";
+import { getPaseoClient, type PluginAgentPanelProps, type PluginComposerPillItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
+import { workspaceAgentIds } from "../shared/agent-list";
 import { stages } from "../shared/board";
-import { cardScreen, cardsOf, chatUrl, questionScreen, questionsOf, type ChatCard, type ChatCards } from "../shared/chat-cards";
+import { cardScreen, cardsOf, cardsOfAll, chatUrl, questionScreen, questionsOf, type ChatCard, type ChatCards } from "../shared/chat-cards";
 import type { Decision, Inbox } from "../shared/decision-inbox";
+import { createPoll } from "../shared/poll";
+import { newRequestId } from "../shared/stage-focus";
 import { Question, savedMessage, useSaveQuestion } from "./decisions";
 
 type OpenPanel = (workspaceId: string, agentId: string) => void;
@@ -37,14 +40,47 @@ export function QuestionPill({ host, workspaceId, agentId, inbox, chats, openPan
     onPress={() => openPanel(workspaceId, agentId)} />;
 }
 
-export function CardPanel({ theme: { colors }, host, params: { agentId }, navigation, openScreen, inbox, chats }: PluginAgentPanelProps & {
-  inbox: Inbox; chats: ChatCards;
-}) {
+type PanelProps = { inbox: Inbox; chats: ChatCards };
+
+/** Opened from a conversation: its own cards. */
+export function CardPanel({ inbox, chats, ...props }: PluginAgentPanelProps & PanelProps) {
+  const { host, params: { agentId } } = props;
   const { cards, loading, error } = useCards(chats, host.id, agentId);
+  return <CardList {...props} inbox={inbox} cards={cards} loading={loading} errors={[error && "카드를 갱신하지 못했습니다. " + error]}
+    empty="이 대화에 연결된 카드가 없습니다." currentChat={chatUrl(host.id, agentId)} />;
+}
+
+/** Opened from the new-tab list, which offers no conversation: the cards of every conversation in the workspace. */
+export function WorkspaceCardPanel({ inbox, chats, ...props }: PluginWorkspacePanelProps & PanelProps) {
+  const { host, workspaceId, openScreen } = props;
+  const agents = useMemo(() => createPoll(() => workspaceAgentIds(getPaseoClient(host.id).agents, workspaceId)), [host.id, workspaceId]);
+  const members = useSyncExternalStore(agents.subscribe, agents.snapshot);
+  const { data, error } = useSyncExternalStore(chats.subscribe, chats.snapshot);
+  const cards = useMemo(() => cardsOfAll(data, host.id, members.data ?? []), [data, host.id, members.data]);
+  return <CardList {...props} inbox={inbox} cards={cards} foldDone
+    loading={(!data && !error) || (!members.data && !members.error)}
+    errors={[error && "카드를 갱신하지 못했습니다. " + error, members.error && "대화 목록을 갱신하지 못했습니다. " + members.error]}
+    empty="이 워크스페이스의 대화에 연결된 카드가 없습니다."
+    shortcuts={[
+      { title: "작업 보드 열기", open: () => openScreen({ screenId: "board", params: { home: newRequestId() } }) },
+      { title: "내 결정 열기", open: () => openScreen({ screenId: "decisions" }) },
+    ]} />;
+}
+
+function CardList({ theme: { colors }, navigation, openScreen, inbox, cards, loading, errors, empty, shortcuts = [], currentChat, foldDone }:
+  Pick<PluginAgentPanelProps, "theme" | "navigation" | "openScreen"> & {
+  inbox: Inbox; cards: ChatCard[]; loading: boolean; errors: string[]; empty: string;
+  /** Where to go when there is no card here. */
+  shortcuts?: { title: string; open: () => void }[];
+  currentChat?: string;
+  /** Finished cards wait behind a button, unless a question on them still waits. */
+  foldDone?: boolean;
+}) {
   const { questions, questionError } = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
   const saveQuestion = useSaveQuestion(inbox);
   const [notice, setNotice] = useState("");
   const [shown, setShown] = useState<Record<string, boolean>>({});
+  const [doneShown, setDoneShown] = useState(false);
   const canOpen = typeof openScreen === "function";
   const muted = { color: colors.foregroundMuted, fontSize: 12, lineHeight: 17 } as const;
 
@@ -57,7 +93,7 @@ export function CardPanel({ theme: { colors }, host, params: { agentId }, naviga
   }
 
   function question(item: Decision) {
-    return <Question key={item.id} item={item} colors={colors} navigation={navigation} currentChat={chatUrl(host.id, agentId)}
+    return <Question key={item.id} item={item} colors={colors} navigation={navigation} currentChat={currentChat}
       link={canOpen ? { title: "내 결정에서 보기", open: () => openScreen(questionScreen(item.id)) } : undefined}
       save={async (op, args) => {
         setNotice("");
@@ -85,13 +121,21 @@ export function CardPanel({ theme: { colors }, host, params: { agentId }, naviga
     </View>;
   }
 
+  const folded = foldDone ? cards.filter((card) => card.status === "done" && !questionsOf(questions, card.task_id).pending.length) : [];
+  const failed = errors.some(Boolean);
+
   return <ScrollView style={{ flex: 1, backgroundColor: colors.surface1 }} contentContainerStyle={{ padding: 12, gap: 16 }}>
     <Text role="status" aria-live="polite" accessibilityLiveRegion="polite"
       style={{ color: colors.foreground, display: notice ? "flex" : "none" }}>{notice}</Text>
-    {[error && "카드를 갱신하지 못했습니다. " + error, questionError].filter(Boolean).map((text) =>
+    {[...errors, questionError].filter(Boolean).map((text) =>
       <Text key={text} accessibilityRole="alert" style={{ color: colors.statusDanger }}>{text}</Text>)}
     {loading && <Text style={{ color: colors.foreground }}>카드를 불러오는 중…</Text>}
-    {!loading && !error && !cards.length && <Text style={{ color: colors.foreground }}>이 대화에 연결된 카드가 없습니다.</Text>}
-    {cards.map(section)}
+    {!loading && !failed && !cards.length && <Text style={{ color: colors.foreground }}>{empty}</Text>}
+    {!loading && !cards.length && canOpen && shortcuts.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {shortcuts.map(({ title, open }) => button(title, open))}
+    </View>}
+    {cards.filter((card) => !folded.includes(card)).map(section)}
+    {folded.length > 0 && button(`완료된 카드 ${folded.length}개 ${doneShown ? "접기" : "보기"}`, () => setDoneShown(!doneShown), doneShown)}
+    {doneShown && folded.map(section)}
   </ScrollView>;
 }

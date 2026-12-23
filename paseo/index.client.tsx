@@ -14,7 +14,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ModelPolicy } from "./client/model-policy";
 import { Board } from "./client/board";
 import { BoardCounts } from "./client/board-counts";
-import { CardPanel, CardPill, QuestionPill } from "./client/chat-links";
+import { CardPanel, CardPill, QuestionPill, WorkspaceCardPanel } from "./client/chat-links";
 import { Decisions } from "./client/decisions";
 import { labelDecisionRow } from "./client/web";
 
@@ -121,6 +121,16 @@ export default function contribute(client: PluginClientContext) {
     locations: ["explorer", "workspace"],
     minWidth: 340,
     Component: props => <CardPanel key={props.host.id + props.params.agentId} {...props}
+      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
+  });
+  // The new-tab list leaves out agent panels, so the user opens this one there.
+  client.addWorkspacePanel({
+    id: "workspace-cards",
+    title: "카드와 결정",
+    icon: "Columns3",
+    locations: ["explorer", "workspace"],
+    minWidth: 340,
+    Component: props => <WorkspaceCardPanel key={props.host.id + props.workspaceId} {...props}
       inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
   });
   // Older apps have no pills. The panel and the screens still work there.
