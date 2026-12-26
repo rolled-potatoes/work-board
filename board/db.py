@@ -50,6 +50,10 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.create_function("workboard_now", 0, lambda: now())
         self.db.execute("PRAGMA foreign_keys=ON")
+        mode = self.db.execute("PRAGMA journal_mode").fetchone()[0].lower()
+        if mode not in ("wal", "memory"):
+            self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         if self.version() != schema.VERSION:
             with self.transaction():
                 # Another process may have created the tables while this one waited.
@@ -89,6 +93,22 @@ class Store:
         row = self.db.execute(sql, args).fetchone()
         return dict(row) if row is not None else None
 
+    def projects(self, archived=False):
+        rows = self.rows("SELECT * FROM projects WHERE (archived_at IS NOT NULL)=? ORDER BY rowid", archived)
+        if not rows:
+            return []
+        folders = {}
+        for project_id, path in self.db.execute(
+            """SELECT f.project_id, f.path FROM project_folders f
+               JOIN projects p ON p.id=f.project_id
+               WHERE (p.archived_at IS NOT NULL)=? ORDER BY f.rowid""",
+            (archived,),
+        ):
+            folders.setdefault(project_id, []).append(path)
+        for row in rows:
+            row["work_paths"] = folders.get(row["id"], [])
+        return rows
+
     def project(self, id):
         row = self.one("SELECT * FROM projects WHERE id=?", id)
         require(row, "프로젝트를 찾을 수 없습니다.", "not_found")
@@ -104,27 +124,52 @@ class Store:
         return self._decode_task(row, after)
 
     @staticmethod
-    def _decode_task(row, after):
-        row.update(json.loads(row.pop("body")))
-        row.pop("completion_kind", None)
+    def _decode_task(row, after, include_body=True):
+        if include_body:
+            row.update(json.loads(row.pop("body")))
+            row.pop("completion_kind", None)
         row.setdefault("grade", "")
         row["status"] = EARLIER.get(row["status"], row["status"])
         row["after"] = after
         return row
 
-    def tasks(self, project):
+    def tasks(self, project, include_body=True):
+        return self.tasks_for_projects([project], include_body=include_body)
+
+    def tasks_for_projects(self, project_ids, include_body=True):
+        if not project_ids:
+            return []
+        ids_json = dump(list(project_ids))
         dependencies = {}
         for task_id, predecessor in self.db.execute(
             """SELECT d.task_id, d.predecessor FROM dependencies d JOIN tasks t ON t.id=d.task_id
-               WHERE t.project_id=? ORDER BY d.task_id, d.predecessor""", (project,)
+               WHERE t.project_id IN (SELECT value FROM json_each(?)) ORDER BY d.task_id, d.predecessor""",
+            (ids_json,),
         ):
             dependencies.setdefault(task_id, []).append(predecessor)
-        return [self._decode_task(row, dependencies.get(row["id"], []))
-                for row in self.rows("SELECT * FROM tasks WHERE project_id=? ORDER BY rowid", project)]
+        columns = ("*" if include_body else
+                   "id, project_id, parent_id, status, owner, revision, created_at, changed_at, "
+                   "json_extract(body,'$.title') AS title, COALESCE(json_extract(body,'$.grade'),'') AS grade")
+        return [
+            self._decode_task(row, dependencies.get(row["id"], []), include_body=include_body)
+            for row in self.rows(
+                f"SELECT {columns} FROM tasks WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+                ids_json,
+            )
+        ]
 
     def children(self, id):
-        return [self.task(r[0]) for r in self.db.execute(
-            "SELECT id FROM tasks WHERE parent_id=? ORDER BY rowid", (id,))]
+        dependencies = {}
+        for task_id, predecessor in self.db.execute(
+            """SELECT d.task_id, d.predecessor FROM dependencies d JOIN tasks t ON t.id=d.task_id
+               WHERE t.parent_id=? ORDER BY d.task_id, d.predecessor""",
+            (id,),
+        ):
+            dependencies.setdefault(task_id, []).append(predecessor)
+        return [
+            self._decode_task(row, dependencies.get(row["id"], []))
+            for row in self.rows("SELECT * FROM tasks WHERE parent_id=? ORDER BY rowid", id)
+        ]
 
     def status(self, id, status):
         self.db.execute("UPDATE tasks SET status=? WHERE id=?", (status, id))

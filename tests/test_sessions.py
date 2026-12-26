@@ -310,6 +310,17 @@ class SessionTest(unittest.TestCase):
         with Store(self.path) as reopened:
             self.assertEqual(reopened.one("PRAGMA user_version")["user_version"], 8)
             self.assertIsNone(invoke(reopened, "task.show", {"id": id}, wake=False)["flow"])
+            indexes = {r["name"] for r in reopened.rows("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({"idx_task_sessions_task", "idx_tasks_parent", "idx_decisions_task", "idx_decisions_queued"} <= indexes)
+
+    def test_read_operations_do_not_wake_worker(self):
+        with patch("board.worker.wake_worker") as wake:
+            invoke(self.store, "board.counts", {}, wake=True)
+            invoke(self.store, "board.kanban", {"period": "all"}, wake=True)
+            invoke(self.store, "decision.list", {}, wake=True)
+            wake.assert_not_called()
+            invoke(self.store, "project.create", {"title": "쓰기"}, wake=True)
+            wake.assert_called_once()
 
     def test_deleting_the_card_removes_its_sessions_and_reports(self):
         id = self.attached()
