@@ -84,16 +84,33 @@ mv -f "$staged/GUIDE.md" "$staged/workboard" "$dst/"
 rm -rf "$dst/web"
 [[ -L "$bin" ]] || ln -s "$dst/workboard" "$bin"
 # A delivery worker keeps running the code it started with. Answers are stored, so the next
-# command starts a new worker that resends with the same message IDs.
-if pkill -f -- "$dst/workboard worker"; then
-  "$bin" board counts > /dev/null
-  echo "Workboard 전달 워커를 새 판본으로 교체했습니다."
+# worker wakes with the updated code (after runner/paseo updates when --paseo is given).
+killed_worker=0
+if pkill -f -- "$dst/workboard worker" >/dev/null 2>&1 || pkill -f -- "$bin worker" >/dev/null 2>&1; then
+  killed_worker=1
+  for _ in $(seq 1 30); do
+    if ! pgrep -f -- "$dst/workboard worker" >/dev/null 2>&1 && ! pgrep -f -- "$bin worker" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
 fi
-if pgrep -f -- "$dst/workboard mcp" > /dev/null; then
+pkill -f -- "$dst/workboard rpc" >/dev/null 2>&1 || true
+pkill -f -- "$bin rpc" >/dev/null 2>&1 || true
+if pgrep -f -- "$dst/workboard mcp" >/dev/null 2>&1 || pgrep -f -- "$bin mcp" >/dev/null 2>&1; then
   echo "열려 있는 세션의 보드 도구는 이전 판본으로 동작합니다. 새 판본은 새 세션부터 적용됩니다."
 fi
 echo "Workboard: $bin"
-if (( ! with_paseo )); then exit 0; fi
+if (( ! with_paseo )); then
+  if (( killed_worker )); then
+    "$bin" worker --wake > /dev/null
+    echo "Workboard 전달 워커를 새 판본으로 교체했습니다."
+  fi
+  if [[ -d "$dst/paseo" ]]; then
+    echo "참고: 기존 Paseo 플러그인이 설치되어 있습니다. 화면과 러너도 함께 갱신하려면 ./install.sh --paseo를 실행하세요."
+  fi
+  exit 0
+fi
 
 rm -rf "$dst"/runner/*.mjs "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
 mkdir -p "$dst/runner" "$dst/paseo/client" "$dst/paseo/shared" "$dst/paseo/server"
@@ -120,5 +137,9 @@ if [[ -n "$existing" ]]; then
   paseo plugin reload workboard
 else
   paseo plugin install "$dst/paseo"
+fi
+if (( killed_worker )); then
+  "$bin" worker --wake > /dev/null
+  echo "Workboard 전달 워커를 새 판본으로 교체했습니다."
 fi
 verify_paseo

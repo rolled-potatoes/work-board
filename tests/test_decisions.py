@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -173,6 +174,52 @@ class DecisionTest(unittest.TestCase):
         project = self.call("task.show", id=args["task_id"])["project_id"]
         self.call("project.delete", id=project)
         self.assertEqual(self.call("decision.list")[0]["context"]["closed"]["reason"], "카드 삭제")
+
+    def test_cannot_register_new_question_on_done_card_and_worker_logs_delivery(self):
+        args, first = self.fixture("done")
+        self.call("decision.answer", id=first["id"], choice="유지")
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr), patch("board.worker.exchange",
+                   side_effect=[BoardError("일시 오류"), {"chat_url": first["po_chat_url"], "delivered": True}]):
+            deliver_decision(self.store, first["id"])
+            self.call("decision.retry", id=first["id"])
+            deliver_decision(self.store, first["id"])
+        logs = stderr.getvalue()
+        self.assertIn("worker.failed", logs)
+        self.assertIn("worker.delivered", logs)
+        self.assertNotIn("카드 done", logs)
+
+        self.call("task.finish", id=args["task_id"])
+        # Existing request_id stays idempotent even after completion; a new one is rejected.
+        self.assertEqual(self.call("decision.register", **args)["id"], first["id"])
+        with self.assertRaisesRegex(BoardError, "완료한 카드"):
+            self.call("decision.register", **{**args, "request_id": "new-after-done"})
+
+        # A card finished after having a main session also returns the consistent done-card error.
+        project = self.call("task.show", id=args["task_id"])["project_id"]
+        attached = self.call("task.create", project_id=project, title="세션 카드")["id"]
+        self.call("task.attach", id=attached, chat_url="paseo://h/test-host/agent/s1")
+        self.call("task.finish", id=attached)
+        with self.assertRaisesRegex(BoardError, "완료한 카드"):
+            self.call("decision.register", **{**args, "task_id": attached, "request_id": "done-with-session",
+                                               "po_chat_url": "paseo://h/test-host/agent/s1"})
+
+    def test_runner_stream_rejects_non_dict_json_cleanly(self):
+        from board.worker import RunnerStream
+        class FakeProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("null\n")
+            def poll(self): return None
+            def wait(self, timeout=None): return 0
+            def terminate(self): pass
+            def kill(self): pass
+        stream = RunnerStream()
+        stream.proc = FakeProc()
+        with patch("selectors.DefaultSelector") as sel:
+            sel.return_value.select.return_value = [object()]
+            with self.assertRaisesRegex(BoardError, "형식"):
+                stream.send({"op": "decision", "agent_id": "a"})
 
 
 if __name__ == "__main__":

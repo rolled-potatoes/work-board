@@ -102,6 +102,43 @@ class SurfaceTest(unittest.TestCase):
         self.assertFalse((installed / "web").exists())
         self.assertTrue((installed / "board/sessions.py").exists())
 
+        # Notice when updating CLI without --paseo while an existing Paseo plugin directory is present.
+        (installed / "paseo").mkdir(parents=True)
+        cli_only = self.install()
+        self.assertIn("--paseo", cli_only.stdout)
+
+        # Updating stops an existing `rpc --stream` process started via the $bin symlink path.
+        bin_path = self.dir / ".local/bin/workboard"
+        stream_proc = subprocess.Popen([str(bin_path), "rpc", "--stream"], env=self.env,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            stream_proc.stdin.write(json.dumps({"id": 1, "op": "board.counts", "args": {}}) + "\n")
+            stream_proc.stdin.flush()
+            self.assertEqual(json.loads(stream_proc.stdout.readline())["id"], 1)
+            self.install()
+            self.assertIsNotNone(stream_proc.wait(timeout=5))
+        finally:
+            if stream_proc.poll() is None:
+                stream_proc.kill()
+                stream_proc.wait()
+            stream_proc.stdin.close()
+            stream_proc.stdout.close()
+            stream_proc.stderr.close()
+
+    def test_rpc_stream_handles_multiple_requests_and_errors(self):
+        raw = "\n".join([
+            json.dumps({"id": 1, "op": "project.create", "args": {"title": "스트림"}}),
+            json.dumps({"id": 2, "op": "unknown.op", "args": {}}),
+            json.dumps({"id": 3, "op": "board.counts", "args": {}}),
+        ]) + "\n"
+        p = subprocess.run([str(BIN), "rpc", "--stream"], env=self.env, input=raw, text=True, capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        replies = [json.loads(line) for line in p.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3])
+        self.assertEqual(replies[0]["result"]["title"], "스트림")
+        self.assertEqual(replies[1]["error"]["code"], "invalid")
+        self.assertEqual(replies[2]["result"]["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
