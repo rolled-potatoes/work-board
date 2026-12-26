@@ -6,7 +6,7 @@
 - 데이터의 원본은 SQLite DB다. 규칙은 `board/api.py`의 공통 명령과 해당 모듈에 둔다. CLI, MCP, Paseo에서 같은 명령을 호출하면 같은 규칙이 적용되어야 한다.
 - 명령·인자·설명을 추가하거나 바꾸면 `board/api.py`, `board/mcp.py`, `paseo/shared/board.ts` 세 곳을 함께 확인한다.
 - Paseo 플러그인은 화면과 세션 열기, 세션 상태 조회를 맡는다. 보드 데이터는 플러그인 서버(`paseo/index.server.ts`)가 설치된 `~/.local/bin/workboard rpc --stream`으로 읽고, 블로킹·원격 대기 명령(`folder.pick`, `board.modelCatalog`, `board.editModels` 등)은 `ONE_SHOT_OPS` 단건 호출로 분리한다.
-- 답변 전달은 워커(`board/worker.py`)가 `runner/paseo.mjs`로 한 번 보낸다. 실패하면 이유를 남기고 사용자의 재전달이나 세션 교체를 기다린다. `runner/`는 `runner/package.json`의 `@getpaseo/client` 버전(`0.18.2`)과 호환되는 API만 사용한다.
+- 답변 전달은 워커(`board/worker.py`)가 `runner/paseo.mjs`로 한 번 보낸다. 실패하면 이유를 남기고 사용자의 재전달이나 세션 교체를 기다린다. `runner/`는 `runner/package.json`의 `@getpaseo/client` 버전(`0.22.3`)과 호환되는 API만 사용한다.
 - 실행 관련 표는 이전 기록을 읽는 용도다(`board/history.py`). 새로 쓰지 않는다.
 
 ## 데이터·화면·설치 규칙
