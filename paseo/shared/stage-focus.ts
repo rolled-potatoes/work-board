@@ -21,7 +21,12 @@ export function takeRequest<S extends string>(
   const seen = consumed.get(hostId) ?? new Set<string>();
   if (!id || seen.has(id)) return null;
   if (home === undefined && !card && !(stage && isStage(stage))) return null;
-  consumed.set(hostId, seen.add(id));
+  seen.add(id);
+  while (seen.size > 200) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  consumed.set(hostId, seen);
   if (card) return cardRequest(params);
   return home !== undefined ? { kind: "home" } : { kind: "stage", stage: stage as S };
 }

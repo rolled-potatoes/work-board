@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import type { Card } from "../shared/board";
+import type { KanbanCard } from "../shared/board";
 import { decisionDestination } from "../shared/decision-inbox";
 import { openSessionChat } from "./session-chat";
 import { focusBoardControl } from "./web";
 
 export function SessionButton({ task, colors, navigation, restoreFocus, remember }: {
-  task: Card;
+  task: KanbanCard;
   colors: PluginScreenProps["theme"]["colors"];
   navigation: PluginScreenProps["navigation"];
   restoreFocus: () => boolean;
