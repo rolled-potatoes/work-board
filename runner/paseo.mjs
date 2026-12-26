@@ -1,4 +1,5 @@
-// Reads one JSON request from stdin: send a saved answer to its session, or list the host's models.
+// Reads JSON requests from stdin: send a saved answer to its session, or list the host's models.
+import { createInterface } from "node:readline";
 import { createPaseoApi } from "@getpaseo/client";
 import { modelCatalog } from "./catalog.mjs";
 import { connect } from "./connection.mjs";
@@ -17,15 +18,34 @@ async function exchange(paseo, q) {
   return { agent_id: agent.id, chat_url, delivered: true };
 }
 
+const stream = process.argv.includes("--stream");
 let daemon, paseo;
 try {
-  let input = "";
-  for await (const chunk of process.stdin) input += chunk;
   daemon = await connect(process.env.WORKBOARD_PASEO_HOME || process.env.PASEO_HOME);
   paseo = createPaseoApi(daemon);
-  console.log(JSON.stringify(await exchange(paseo, JSON.parse(input))));
+  if (stream) {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      let id = null;
+      try {
+        const req = JSON.parse(line);
+        if (!req || typeof req !== "object") throw new Error("JSON 객체가 필요합니다.");
+        id = req.id ?? null;
+        console.log(JSON.stringify({ id, result: await exchange(paseo, req) }));
+      } catch (e) {
+        console.log(JSON.stringify({ id, error: e instanceof Error ? e.message : String(e) }));
+        // Recycle the daemon connection after any error so subsequent items never reuse a stale socket.
+        break;
+      }
+    }
+  } else {
+    let input = "";
+    for await (const chunk of process.stdin) input += chunk;
+    console.log(JSON.stringify(await exchange(paseo, JSON.parse(input))));
+  }
 } catch (e) {
-  console.error(e.message);
+  console.error(e instanceof Error ? e.message : String(e));
   process.exitCode = 1;
 } finally {
   await paseo?.dispose();

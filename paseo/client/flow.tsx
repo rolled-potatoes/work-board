@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
-import type { Card, Detail } from "../shared/board";
+import type { Detail, KanbanCard } from "../shared/board";
 import { decisionDestination, isPendingQuestion } from "../shared/decision-inbox";
 import { ago, flowAlerts, sessionState, type SessionState } from "../shared/flow";
 
@@ -11,7 +11,7 @@ const stateText: Record<SessionState, string> = {
 };
 
 /** Reads each open main session from its own host. One failed read leaves the others usable. */
-export function useSessionStates(cards: Card[], enabled = true) {
+export function useSessionStates(cards: KanbanCard[], enabled = true) {
   const [states, setStates] = useState<Record<string, SessionState>>({});
   const urls = [...new Set(cards.filter((card) => card.status !== "done" && card.flow?.session)
     .map((card) => card.flow!.session!.chat_url))].sort().join("\n");
@@ -46,7 +46,7 @@ export function useSessionStates(cards: Card[], enabled = true) {
   return states;
 }
 
-function Alerts({ task, state, colors }: { task: Card; state?: SessionState; colors: Colors }) {
+function Alerts({ task, state, colors }: { task: KanbanCard; state?: SessionState; colors: Colors }) {
   if (!task.flow) return null;
   return <>{flowAlerts(task.flow, task.status, state, Date.now()).map((alert) => (
     <Text key={alert} style={{ color: colors.statusWarning, fontSize: 12, lineHeight: 17, fontWeight: "700" }}>
@@ -55,7 +55,7 @@ function Alerts({ task, state, colors }: { task: Card; state?: SessionState; col
   ))}</>;
 }
 
-export function FlowSummary({ task, state, colors }: { task: Card; state?: SessionState; colors: Colors }) {
+export function FlowSummary({ task, state, colors }: { task: KanbanCard; state?: SessionState; colors: Colors }) {
   const flow = task.flow;
   if (!flow) return null;
   const muted = { color: colors.foregroundMuted, fontSize: 12, lineHeight: 17 } as const;

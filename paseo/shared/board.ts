@@ -84,24 +84,26 @@ export const project = z.object({
   work_paths: z.array(z.string()),
 });
 export const grades = ["", "A", "B", "C", "D"] as const;
-export const card = z.object({
+export const kanbanCard = z.object({
   id: z.string(),
   project_id: z.string(),
   parent_id: z.string().nullable(),
   title: z.string(),
   status: z.enum(["todo", "running", "awaiting", "done"]),
   revision: z.number(),
+  grade: z.enum(grades).default(""),
+  after: z.array(z.string()),
+  // Present once a main session has taken the card.
+  flow: flowSummary.nullish(),
+});
+export const card = kanbanCard.extend({
   why: z.string(),
   what: z.string(),
   spec: z.string(),
   decisions: z.string(),
   instruction: z.string(),
   acceptance: z.string(),
-  grade: z.enum(grades).default(""),
   links: z.array(z.string()),
-  after: z.array(z.string()),
-  // Present once a main session has taken the card.
-  flow: flowSummary.nullish(),
 });
 // Results of runs that earlier builds executed. Read only.
 const earlierRun = z.object({
@@ -111,7 +113,7 @@ const earlierRun = z.object({
 });
 export const kanban = z.object({
   projects: project.array(),
-  cards: card.array(),
+  cards: kanbanCard.array(),
   visible_roots: z.array(z.string()),
 });
 export const detail = card.extend({
@@ -129,6 +131,7 @@ export const detail = card.extend({
     }),
   })),
 });
+export type KanbanCard = z.infer<typeof kanbanCard>;
 export type Card = z.infer<typeof card>;
 export type Detail = z.infer<typeof detail>;
 

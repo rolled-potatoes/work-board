@@ -51,8 +51,9 @@ def register(s, request_id, task_id, question, impact, options, recommendation, 
         return previous
 
     from . import sessions
-    by_session = sessions.check_question(s, task_id, po_chat_url)
     task = s.task(task_id)
+    require(task["status"] != "done", "완료한 카드에는 결정 질문을 등록할 수 없습니다.")
+    by_session = sessions.check_question(s, task_id, po_chat_url)
     project = s.project(task["project_id"])
     context = {
         "project_id": project["id"], "project_title": project["title"],

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { test } from "node:test";
 import { countsStatus, createCounts } from "../paseo/shared/board-counts.ts";
-import { boardCounts, openStages, stages } from "../paseo/shared/board.ts";
+import { boardCounts, kanban, openStages, stages } from "../paseo/shared/board.ts";
 
 const counts = (n) => ({ stages: { todo: n, running: n, awaiting: n }, total: 3 * n });
 
@@ -109,4 +109,13 @@ test("R-2: an older history entry reopened after a newer request is not applied 
   assert.equal(takeRequest(consumed, "h", { stage: "awaiting", n: "b" }, isStage)?.kind, "stage");
   assert.equal(takeRequest(consumed, "h", { home: "a" }, isStage), null, "returning to the older title-press entry");
   assert.equal(takeRequest(consumed, "h", { stage: "awaiting", n: "b" }, isStage), null);
+});
+
+test("kanban schema accepts summary cards without heavy body fields", () => {
+  const parsed = kanban.parse({
+    projects: [{ id: "p1", title: "P", cwd: null, work_paths: [] }],
+    cards: [{ id: "t1", project_id: "p1", parent_id: null, title: "Card", status: "todo", revision: 1, grade: "B", after: [] }],
+    visible_roots: ["t1"],
+  });
+  assert.equal(parsed.cards[0].title, "Card");
 });

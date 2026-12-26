@@ -22,6 +22,12 @@ SCHEMA = (
         task_id TEXT PRIMARY KEY REFERENCES tasks ON DELETE CASCADE, reason TEXT NOT NULL, held_at TEXT NOT NULL
     )""",
 )
+INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_task_sessions_task ON task_sessions(task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)",
+    "CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions(json_extract(context,'$.task_id'))",
+    "CREATE INDEX IF NOT EXISTS idx_decisions_queued ON decisions(delivery) WHERE delivery='queued'",
+)
 REPORT = ("playbook", "step", "done", "evidence", "remaining", "next")
 # Commands only the user gives. MCP does not offer them to agents.
 USER_ONLY = {"task.hold", "task.resume", "task.finish"}
@@ -29,13 +35,16 @@ USER_ONLY = {"task.hold", "task.resume", "task.finish"}
 
 def ensure_tables(s):
     def missing():
-        return not s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_holds'")
+        return (not s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_holds'")
+                or not s.one("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_decisions_queued'"))
     if missing():
         with s.transaction():
             if missing():
                 for statement in SCHEMA:
                     s.db.execute(statement.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
                                  .replace("INDEX ", "INDEX IF NOT EXISTS "))
+                for statement in INDEXES:
+                    s.db.execute(statement)
 
 
 def current(s, task_id):
@@ -139,7 +148,8 @@ def hold(s, id, reason=""):
 
 def resume(s, id):
     require(used(s, id), "메인 세션이 맡은 카드를 지정하세요.")
-    s.db.execute("DELETE FROM task_holds WHERE task_id=?", (id,))
+    if s.db.execute("DELETE FROM task_holds WHERE task_id=?", (id,)).rowcount:
+        s.db.execute("UPDATE tasks SET changed_at=workboard_now() WHERE id=?", (id,))
     return result(s, id)
 
 
@@ -179,18 +189,35 @@ def sync_questions(s, task_id):
         s.status(task_id, "awaiting" if unanswered(s, task_id) else "running")
 
 
-def summaries(s, project_id):
-    rows = s.rows("""SELECT t.id, live.chat_url, live.started_at, h.held_at, h.reason,
-                            r.playbook, r.step, r.next, r.created_at AS reported_at,
-                            (SELECT MAX(answered_at) FROM decisions WHERE json_extract(context,'$.task_id')=t.id) AS answered_at,
-                            (SELECT delivery_error FROM decisions WHERE json_extract(context,'$.task_id')=t.id
-                             AND delivery='failed' AND json_extract(context,'$.superseded_by') IS NULL
-                             ORDER BY rowid DESC LIMIT 1) AS delivery_error
-                     FROM tasks t
-                     LEFT JOIN task_sessions live ON live.task_id=t.id AND live.ended_at IS NULL
-                     LEFT JOIN task_holds h ON h.task_id=t.id
-                     LEFT JOIN task_reports r ON r.rowid=(SELECT MAX(rowid) FROM task_reports WHERE task_id=t.id)
-                     WHERE t.project_id=? AND EXISTS (SELECT 1 FROM task_sessions u WHERE u.task_id=t.id)""", project_id)
+def _summaries(s, filter_sql, param):
+    from .db import dump
+    rows = s.rows(f"""WITH target AS (
+                          SELECT t.id FROM tasks t
+                          WHERE {filter_sql}
+                            AND EXISTS (SELECT 1 FROM task_sessions u WHERE u.task_id=t.id)
+                      ), dec_ans AS (
+                          SELECT json_extract(d.context,'$.task_id') AS task_id, MAX(d.answered_at) AS answered_at
+                          FROM decisions d JOIN target tgt ON tgt.id=json_extract(d.context,'$.task_id')
+                          WHERE d.answered_at IS NOT NULL
+                          GROUP BY 1
+                      ), dec_err AS (
+                          SELECT task_id, delivery_error FROM (
+                              SELECT json_extract(d.context,'$.task_id') AS task_id, d.delivery_error,
+                                     ROW_NUMBER() OVER (PARTITION BY json_extract(d.context,'$.task_id') ORDER BY d.rowid DESC) AS rn
+                              FROM decisions d JOIN target tgt ON tgt.id=json_extract(d.context,'$.task_id')
+                              WHERE d.delivery='failed' AND json_extract(d.context,'$.superseded_by') IS NULL
+                          ) WHERE rn=1
+                      )
+                      SELECT t.id, live.chat_url, live.started_at, h.held_at, h.reason,
+                             r.playbook, r.step, r.next, r.created_at AS reported_at,
+                             da.answered_at, de.delivery_error
+                      FROM target tgt
+                      JOIN tasks t ON t.id=tgt.id
+                      LEFT JOIN task_sessions live ON live.task_id=t.id AND live.ended_at IS NULL
+                      LEFT JOIN task_holds h ON h.task_id=t.id
+                      LEFT JOIN task_reports r ON r.rowid=(SELECT MAX(rowid) FROM task_reports WHERE task_id=t.id)
+                      LEFT JOIN dec_ans da ON da.task_id=t.id
+                      LEFT JOIN dec_err de ON de.task_id=t.id""", dump(list(param)))
     return {row["id"]: {
         "session": {"chat_url": row["chat_url"], "started_at": row["started_at"]} if row["chat_url"] else None,
         "report": {"playbook": row["playbook"], "step": row["step"], "next": row["next"],
@@ -199,6 +226,22 @@ def summaries(s, project_id):
         "last_at": max(filter(None, (row["started_at"], row["reported_at"], row["answered_at"])), default=None),
         "delivery_error": row["delivery_error"],
     } for row in rows}
+
+
+def summaries(s, project_id):
+    return summaries_for_projects(s, [project_id])
+
+
+def summaries_for_projects(s, project_ids):
+    if not project_ids:
+        return {}
+    return _summaries(s, "t.project_id IN (SELECT value FROM json_each(?))", project_ids)
+
+
+def summaries_for_tasks(s, task_ids):
+    if not task_ids:
+        return {}
+    return _summaries(s, "t.id IN (SELECT value FROM json_each(?))", task_ids)
 
 
 def flow(s, task, summary):
@@ -211,4 +254,4 @@ def flow(s, task, summary):
 
 def result(s, id):
     task = s.task(id)
-    return dict(task, flow=flow(s, task, summaries(s, task["project_id"]).get(id)))
+    return dict(task, flow=flow(s, task, summaries_for_tasks(s, [id]).get(id)))

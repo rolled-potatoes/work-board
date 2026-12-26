@@ -77,6 +77,53 @@ class CardTest(unittest.TestCase):
             self.call("task.edit", id=old, title="편집")
             self.assertIn(old, shown("24h"))
 
+    def test_period_includes_session_hold_resume_and_close_activities(self):
+        clock = datetime.now(timezone.utc).replace(microsecond=0)
+        stamp = lambda hours: (clock - timedelta(hours=hours)).isoformat(timespec="milliseconds")
+        def aged_running(title, hours):
+            id = self.card(title)
+            self.store.status(id, "running")
+            self.store.db.execute("UPDATE tasks SET created_at=?, changed_at=? WHERE id=?", (stamp(hours), stamp(hours), id))
+            self.store.db.execute("INSERT INTO task_sessions VALUES(?,?,?,?,NULL)",
+                                 (f"s-{id}", id, "paseo://h/h/agent/a", stamp(hours)))
+            return id
+        held_card = aged_running("보류", 240)
+        resumed_card = aged_running("재개", 240)
+        closed_q_card = aged_running("닫힘", 240)
+        # An already-held old card resumed today becomes visible via changed_at.
+        self.store.db.execute("INSERT INTO task_holds VALUES(?,'이유',?)", (resumed_card, stamp(240)))
+        self.store.db.execute("UPDATE tasks SET changed_at=? WHERE id=?", (stamp(240), resumed_card))
+        # An awaiting card with two open questions keeps status='awaiting' when only one is closed.
+        self.store.status(closed_q_card, "awaiting")
+        q1 = self.call("decision.register", request_id="q1", task_id=closed_q_card, question="질문1",
+                       impact="영향", recommendation="가", po_chat_url="paseo://h/h/agent/a", options=["가", "나"])
+        self.call("decision.register", request_id="q2", task_id=closed_q_card, question="질문2",
+                  impact="영향", recommendation="가", po_chat_url="paseo://h/h/agent/a", options=["가", "나"])
+        self.store.db.execute("UPDATE decisions SET created_at=? WHERE json_extract(context,'$.task_id')=?",
+                              (stamp(240), closed_q_card))
+        self.store.db.execute("UPDATE tasks SET changed_at=? WHERE id=?", (stamp(240), closed_q_card))
+        with patch("board.db.now", return_value=stamp(1)), \
+             patch("board.sessions.now", return_value=stamp(1)), \
+             patch("board.decisions.now", return_value=stamp(1)):
+            self.call("task.hold", id=held_card, reason="대기")
+            self.call("task.resume", id=resumed_card)
+            self.call("decision.close", id=q1["id"], reason="채팅에서 답함")
+        with patch("board.db.now", return_value=stamp(0)):
+            visible = set(self.call("board.kanban", period="24h")["visible_roots"])
+            self.assertEqual(visible, {held_card, resumed_card, closed_q_card})
+
+    def test_kanban_summary_view_omits_heavy_body_fields(self):
+        parent = self.card("상위", spec="긴 명세", acceptance="인수조건", links=["https://example.com"])
+        child = self.card("하위", parent_id=parent, grade="B", instruction="지시")
+        summary = self.call("board.kanban", period="all", view="summary")
+        full = self.call("board.kanban", period="all", view="full")
+        self.assertEqual(summary["visible_roots"], full["visible_roots"])
+        by_id = {c["id"]: c for c in summary["cards"]}
+        self.assertEqual((by_id[parent]["title"], by_id[child]["grade"], by_id[child]["parent_id"]), ("상위", "B", parent))
+        self.assertNotIn("spec", by_id[parent])
+        self.assertNotIn("instruction", by_id[child])
+        self.assertEqual([c["id"] for c in self.call("task.show", id=parent)["children"]], [child])
+
     def history(self, id, state="accepted", mode="delegate", run="r1"):
         self.store.db.execute("""INSERT INTO runs(id,task_id,mode,state,snapshot,result,evidence,links,review_note,chat_url,agent_id,created_at)
                                  VALUES(?,?,?,?,'{"task":{}}','결과','근거','["/a"]','검수','paseo://h/h/agent/po','po','2026-12-10')""",

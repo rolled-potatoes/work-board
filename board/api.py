@@ -9,9 +9,7 @@ STATUSES = ("todo", "running", "awaiting", "done")
 
 def projects(s, status="active"):
     require(status in ENUMS["status"], "프로젝트 목록 구분을 확인하세요.", "invalid")
-    rows = s.db.execute("SELECT id FROM projects WHERE (archived_at IS NOT NULL)=? ORDER BY rowid",
-                        (status == "archived",))
-    return [s.project(row[0]) for row in rows]
+    return s.projects(archived=(status == "archived"))
 
 
 def archive(s, id):
@@ -32,17 +30,21 @@ def tasks(s, project_id):
 
 def task_detail(s, id):
     task = s.task(id)
-    flows = sessions.summaries(s, task["project_id"])
+    children = s.children(id)
+    flows = sessions.summaries_for_tasks(s, [id, *(child["id"] for child in children)])
     return dict(task, flow=sessions.flow(s, task, flows.get(id)),
-                children=[dict(child, flow=flows.get(child["id"])) for child in s.children(id)],
+                children=[dict(child, flow=flows.get(child["id"])) for child in children],
                 runs=history.runs(s, id), completion=history.completion(s, id), questions=history.questions(s, id))
 
 
-def kanban(s, period, status="active", project_id=""):
+def kanban(s, period, status="active", project_id="", view="full"):
+    require(view in ENUMS["view"], "보드 조회 형식을 확인하세요.", "invalid")
     ps = projects(s, status)
     ids = [p["id"] for p in ps if not project_id or p["id"] == project_id]
-    return {"projects": ps, "cards": [item for id in ids for item in tasks(s, id)],
-            "visible_roots": activity.visible_roots(s, ids, period)}
+    flows = sessions.summaries_for_projects(s, ids)
+    cards_list = [dict(task, flow=flows.get(task["id"]))
+                  for task in s.tasks_for_projects(ids, include_body=(view != "summary"))]
+    return {"projects": ps, "cards": cards_list, "visible_roots": activity.visible_roots(s, ids, period)}
 
 
 def counts(s):
@@ -73,7 +75,7 @@ def chats(s):
 
 # Positional parameters, optional parameters, implementation.
 OPERATIONS = {
-    "board.kanban": (("period",), ("status", "project_id"), kanban),
+    "board.kanban": (("period",), ("status", "project_id", "view"), kanban),
     "board.counts": ((), (), counts),
     "board.chats": ((), (), chats),
     "board.modelPolicy": ((), (), policy.policy),
@@ -108,7 +110,7 @@ OPERATIONS = {
 INTEGERS = {"expected_revision"}
 LISTS = {"candidates", "after", "links", "work_paths", "options"}
 READS = {"board.kanban", "board.counts", "board.chats", "board.modelPolicy"} | {k for k in OPERATIONS if k.endswith((".show", ".list"))}
-ENUMS = {"status": ["active", "archived"], "grade": list(cards.GRADES)}
+ENUMS = {"status": ["active", "archived"], "grade": list(cards.GRADES), "view": ["full", "summary"]}
 
 
 def schema(name):
@@ -158,7 +160,7 @@ def invoke(s, name, args, *, earlier_run=None, wake=True):
         return OPERATIONS[name][2](s, **args)
     with s.transaction(write=name not in READS):
         result = OPERATIONS[name][2](s, **args)
-    if wake:
+    if wake and name not in READS:
         from .worker import wake_worker
         wake_worker(s)
     return result
