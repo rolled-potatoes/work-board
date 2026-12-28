@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
 import type { Detail, KanbanCard } from "../shared/board";
 import { decisionDestination, isPendingQuestion } from "../shared/decision-inbox";
 import { ago, flowAlerts, sessionState, type SessionState } from "../shared/flow";
+import { Text } from "./font-size";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 const stateText: Record<SessionState, string> = {

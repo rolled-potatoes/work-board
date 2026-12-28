@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import type { RpcInput } from "@getpaseo/plugin";
 import { type PluginScreenProps } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
@@ -9,6 +9,7 @@ import type { Decision, Inbox } from "../shared/decision-inbox";
 import type { SessionState } from "../shared/flow";
 import { Question, savedMessage, useSaveQuestion } from "./decisions";
 import { FlowPanel } from "./flow";
+import { Text } from "./font-size";
 import { SessionButton } from "./session-button";
 import { NewCardForm } from "./board-kanban";
 import {

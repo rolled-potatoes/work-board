@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { activeBoards } from "../shared/active-board";
 import { detail, kanban, project, rpc, type Card, type Detail, type KanbanCard } from "../shared/board";
@@ -23,6 +23,8 @@ import {
   type Visit,
 } from "./board-shared";
 import { useSessionStates } from "./flow";
+import { Text } from "./font-size";
+import { FontSizeControl } from "./font-size-control";
 import { SessionButton } from "./session-button";
 import { readLegacyBoardPreferences } from "./web";
 
@@ -407,8 +409,9 @@ function HostBoard({
     <>
       {!tid && (
         <>
-          <View style={styles.row}>
+          <View style={{ ...styles.row, gap: 12 }}>
             <BoardButton label="추천 모델 설정" onPress={openModelSettings} colors={c} detailMode={false} disabled={busy} />
+            <FontSizeControl colors={c} />
           </View>
           <ProjectBar
             projects={projects}

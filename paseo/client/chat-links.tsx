@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { getPaseoClient, type PluginAgentPanelProps, type PluginComposerPillItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { workspaceAgentIds } from "../shared/agent-list";
@@ -9,6 +9,7 @@ import type { Decision, Inbox } from "../shared/decision-inbox";
 import { createPoll } from "../shared/poll";
 import { newRequestId } from "../shared/stage-focus";
 import { Question, savedMessage, useSaveQuestion } from "./decisions";
+import { Text } from "./font-size";
 
 type OpenPanel = (workspaceId: string, agentId: string) => void;
 

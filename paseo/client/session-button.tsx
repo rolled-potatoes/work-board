@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { KanbanCard } from "../shared/board";
 import { decisionDestination } from "../shared/decision-inbox";
+import { Text } from "./font-size";
 import { openSessionChat } from "./session-chat";
 import { focusBoardControl } from "./web";
 

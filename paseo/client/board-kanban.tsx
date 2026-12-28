@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import type { RpcInput } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { card, folderResult, pickFolder, project, rpc, stages, type KanbanCard } from "../shared/board";
 import type { SessionState } from "../shared/flow";
 import { pressFold } from "../shared/stage-focus";
 import { FlowSummary } from "./flow";
+import { Text } from "./font-size";
 import { SessionButton } from "./session-button";
 import {
   BoardButton,
@@ -608,7 +609,7 @@ export function KanbanView({
                   backgroundColor: selected ? colors.accent : colors.surface0,
                 }}
               >
-                <Text style={{ color: selected ? colors.accentForeground : colors.foreground, fontWeight: selected ? "700" : "500" }}>
+                <Text style={{ color: selected ? colors.accentForeground : colors.foreground, fontWeight: selected ? "700" : "500", textAlign: "center" }}>
                   {stages[key] + " " + lanes[key].length}
                 </Text>
               </DetailPressable>

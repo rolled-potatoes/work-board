@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
 import type { Inbox } from "../shared/decision-inbox";
 import { checkPermission, describe, permissionKey, type Check, type Pending } from "../shared/permissions";
+import { Text } from "./font-size";
 
 type Props = Pick<PluginScreenProps, "host" | "navigation" | "theme"> & {
   pending?: Pending[]; error: string; inbox: Inbox;

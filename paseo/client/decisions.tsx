@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore, useRef, useState } from "react";
-import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
+import { Pressable, View, type ScrollView as NativeScrollView } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { rpc, userDecision } from "../shared/board";
 import { decisionDestination, isPendingQuestion, type Inbox } from "../shared/decision-inbox";
 import { cardScreen, drafts, type ChatCards } from "../shared/chat-cards";
+import { Text, TextInput } from "./font-size";
 import { Permissions } from "./permissions";
 import { openSessionChat } from "./session-chat";
 
