@@ -1,11 +1,12 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { openStages, stages } from "../shared/board";
 import { newRequestId } from "../shared/stage-focus";
 import { activeBoards } from "../shared/active-board";
 import { countsStatus, type CountsStore } from "../shared/board-counts";
+import { Text } from "./font-size";
 
 type Stage = (typeof openStages)[number];
 

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import { rpc } from "../shared/board";
+import { Text } from "./font-size";
 
 const policy = z.object({
   revision: z.number(),

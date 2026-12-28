@@ -16,6 +16,8 @@ import { Board } from "./client/board";
 import { BoardCounts } from "./client/board-counts";
 import { CardPanel, CardPill, QuestionPill, WorkspaceCardPanel } from "./client/chat-links";
 import { Decisions } from "./client/decisions";
+import { FontSize } from "./client/font-size";
+import { FontSizeControl } from "./client/font-size-control";
 import { labelDecisionRow } from "./client/web";
 
 function DecisionItem({ currentScreen, openScreen, theme, inbox }: PluginSidebarItemProps & { inbox: Inbox }) {
@@ -92,22 +94,25 @@ export default function contribute(client: PluginClientContext) {
     return store;
   }
   client.addSettingsScreen({ id: "models", title: "추천 모델 설정", icon: "Settings",
-    Component: props => <ModelPolicy key={props.host.id} theme={props.theme} />,
+    Component: props => <FontSize><ModelPolicy key={props.host.id} theme={props.theme} /></FontSize>,
+  });
+  client.addSettingsScreen({ id: "font-size", title: "글자 크기", icon: "Type",
+    Component: ({ theme }) => <FontSize><View style={{ paddingVertical: 12 }}><FontSizeControl colors={theme.colors} /></View></FontSize>,
   });
   client.addScreen({
     id: "board",
     title: "작업 보드",
-    Component: (props) => <Board key={props.host.id} {...props} openModelSettings={() => client.openSettings("models")} inbox={inboxFor(props.host.id)} />,
+    Component: (props) => <FontSize><Board key={props.host.id} {...props} openModelSettings={() => client.openSettings("models")} inbox={inboxFor(props.host.id)} /></FontSize>,
   });
   client.addSidebarHeaderItem({
     id: "board",
     title: "작업 보드",
-    Component: props => <BoardCounts {...props} store={countsFor(props.host.id)} />,
+    Component: props => <FontSize><BoardCounts {...props} store={countsFor(props.host.id)} /></FontSize>,
   });
   client.addScreen({
     id: "decisions",
     title: "내 결정",
-    Component: (props) => <Decisions key={props.host.id} {...props} inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
+    Component: (props) => <FontSize><Decisions key={props.host.id} {...props} inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} /></FontSize>,
   });
   client.addSidebarHeaderItem({
     id: "decisions",
@@ -120,8 +125,8 @@ export default function contribute(client: PluginClientContext) {
     icon: "Columns3",
     locations: ["explorer", "workspace"],
     minWidth: 340,
-    Component: props => <CardPanel key={props.host.id + props.params.agentId} {...props}
-      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
+    Component: props => <FontSize><CardPanel key={props.host.id + props.params.agentId} {...props}
+      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} /></FontSize>,
   });
   // The new-tab list leaves out agent panels, so the user opens this one there.
   client.addWorkspacePanel({
@@ -130,8 +135,8 @@ export default function contribute(client: PluginClientContext) {
     icon: "Columns3",
     locations: ["explorer", "workspace"],
     minWidth: 340,
-    Component: props => <WorkspaceCardPanel key={props.host.id + props.workspaceId} {...props}
-      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} />,
+    Component: props => <FontSize><WorkspaceCardPanel key={props.host.id + props.workspaceId} {...props}
+      inbox={inboxFor(props.host.id)} chats={chatsFor(props.host.id)} /></FontSize>,
   });
   // Older apps have no pills. The panel and the screens still work there.
   if (client.addComposerPillItem) {

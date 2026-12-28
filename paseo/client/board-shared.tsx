@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Pressable, Text, View, type PressableProps, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
-import { copyText, ExternalLink, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { Pressable, View, type PressableProps, type ScrollView as NativeScrollView, type ScrollViewProps } from "react-native";
+import { copyText, ExternalLink, ScrollView } from "@getpaseo/plugin/client/ui";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { stages, type Card } from "../shared/board";
+import { Text, TextInput } from "./font-size";
 import { focusBoardControl } from "./web";
 
 export type BoardColors = PluginScreenProps["theme"]["colors"];
